@@ -1,0 +1,6 @@
+{
+  "name": "Bastion of Iron",
+  "description": "A 3D medieval tower defense battle featuring 5 evolving dual-path towers, tactical road traps, a stone labyrinth, and 15 waves of knights, witches, and dragons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
