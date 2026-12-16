@@ -9,8 +9,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0e1015;
-    color: #f3efe6;
+    background-color: #120e0b;
+    color: #efe5cf;
     font-family: 'Manrope', system-ui, -apple-system, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
@@ -26,18 +26,344 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom subtle scrollbars for upgrade lists if needed on compact screens */
+/* ============================================================================
+   AGE OF EMPIRES INSPIRED MEDIEVAL WALNUT, HAMMERED BRONZE & WROUGHT-IRON UI
+   (Opaque layered gradients — zero backdrop-blur for silky WebGL performance)
+   ============================================================================ */
+
+.aoe-bar {
+  background-color: #1a140f;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 224, 168, 0.018) 0px,
+      rgba(255, 224, 168, 0.018) 2px,
+      transparent 2px,
+      transparent 9px
+    ),
+    linear-gradient(180deg, #271e16 0%, #1a140f 55%, #120e0a 100%);
+  border-bottom: 2px solid #7d5f32;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 198, 128, 0.25),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.9),
+    0 6px 20px rgba(0, 0, 0, 0.65);
+}
+
+.aoe-panel {
+  background-color: #18130e;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 220, 165, 0.015) 0px,
+      rgba(255, 220, 165, 0.015) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(180deg, #241c14 0%, #18130e 52%, #110d09 100%);
+  border: 1.5px solid #8a6a38;
+  box-shadow:
+    inset 0 1px 0 rgba(242, 206, 138, 0.32),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px rgba(45, 33, 18, 0.95),
+    0 12px 30px rgba(0, 0, 0, 0.78);
+}
+
+.aoe-plate {
+  background: linear-gradient(180deg, #0d0a08 0%, #17120d 100%);
+  border: 1px solid #4f3c22;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.88),
+    0 1px 0 rgba(226, 184, 108, 0.16);
+}
+
+.aoe-banner {
+  background: linear-gradient(180deg, #292017 0%, #1a140e 65%, #130f0a 100%);
+  border: 1.5px solid #9b773e;
+  box-shadow:
+    inset 0 0 0 2px rgba(20, 15, 10, 0.92),
+    inset 0 0 0 3px rgba(176, 134, 68, 0.35),
+    0 12px 32px rgba(0, 0, 0, 0.78);
+}
+
+.aoe-slot {
+  background: linear-gradient(180deg, #221b14 0%, #16110c 100%);
+  border: 1px solid #584326;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 196, 126, 0.16),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.aoe-slot:hover:not(:disabled) {
+  background: linear-gradient(180deg, #2d2319 0%, #1d1610 100%);
+  border-color: #b58d4b;
+  box-shadow:
+    inset 0 1px 0 rgba(247, 214, 148, 0.3),
+    0 0 0 1px rgba(181, 141, 75, 0.25);
+}
+
+.aoe-slot-active {
+  background: linear-gradient(180deg, #362817 0%, #22180d 100%);
+  border: 1px solid #dfb15b;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 168, 0.42),
+    inset 0 0 10px rgba(212, 162, 76, 0.2),
+    0 0 0 1px rgba(223, 177, 91, 0.35);
+}
+
+.aoe-slot-trap {
+  background: linear-gradient(180deg, #1b2022 0%, #111517 100%);
+  border: 1px solid #44535a;
+  box-shadow:
+    inset 0 1px 0 rgba(164, 206, 224, 0.14),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.78);
+}
+
+.aoe-slot-trap:hover:not(:disabled) {
+  background: linear-gradient(180deg, #222b2f 0%, #161c20 100%);
+  border-color: #7eaab8;
+}
+
+.aoe-slot-trap-active {
+  background: linear-gradient(180deg, #1d3138 0%, #122026 100%);
+  border: 1px solid #7cd0e6;
+  box-shadow:
+    inset 0 1px 0 rgba(180, 238, 255, 0.32),
+    inset 0 0 10px rgba(103, 212, 232, 0.18);
+}
+
+.aoe-btn-gold {
+  background: linear-gradient(180deg, #ddb260 0%, #b08030 50%, #8b601d 100%);
+  border: 1px solid #f0cd82;
+  color: #171109;
+  text-shadow: 0 1px 0 rgba(255, 236, 190, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 200, 0.65),
+    inset 0 -1px 1px rgba(68, 43, 8, 0.75),
+    0 2px 6px rgba(0, 0, 0, 0.65);
+}
+
+.aoe-btn-gold:hover:not(:disabled) {
+  background: linear-gradient(180deg, #e8c072 0%, #c18f3a 52%, #9a6c22 100%);
+}
+
+.aoe-btn-gold:active:not(:disabled) {
+  background: linear-gradient(180deg, #9a6c22 0%, #b48332 100%);
+}
+
+.aoe-btn-crimson {
+  background: linear-gradient(180deg, #6e221e 0%, #4b1513 100%);
+  border: 1px solid #a64a42;
+  color: #f4d6cf;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 190, 180, 0.22),
+    0 2px 4px rgba(0, 0, 0, 0.6);
+}
+
+.aoe-btn-crimson:hover:not(:disabled) {
+  background: linear-gradient(180deg, #832924 0%, #5b1a17 100%);
+  border-color: #c75c52;
+}
+
+.aoe-divider-gold {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(138, 106, 56, 0) 0%,
+    rgba(196, 152, 82, 0.65) 50%,
+    rgba(138, 106, 56, 0) 100%
+  );
+}
+
+/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(17, 19, 24, 0.6);
+  background: rgba(18, 14, 10, 0.85);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(212, 162, 76, 0.35);
-  border-radius: 3px;
+  background: rgba(168, 128, 66, 0.45);
+  border-radius: 2px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 162, 76, 0.6);
+  background: rgba(212, 166, 88, 0.72);
 }
+
+.aoe-upgrade-ready {
+  background: linear-gradient(180deg, #2b2114 0%, #19130c 100%);
+  border: 1px solid #b88b3e;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 152, 0.28),
+    inset 0 0 14px rgba(214, 162, 68, 0.12),
+    0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+.aoe-upgrade-ready:hover:not(:disabled) {
+  background: linear-gradient(180deg, #382a18 0%, #22190f 100%);
+  border-color: #ebc16b;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 180, 0.44),
+    inset 0 0 18px rgba(235, 188, 92, 0.2),
+    0 4px 12px rgba(0, 0, 0, 0.65);
+}
+
+@keyframes honorSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes honorGoldShimmerSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  48% {
+    transform: translateX(220%) skewX(-22deg);
+    opacity: 0.95;
+  }
+  56% {
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(220%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes honorGoldAura {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px rgba(250, 214, 128, 0.52),
+      inset 0 0 18px rgba(235, 184, 72, 0.2),
+      0 0 18px rgba(235, 184, 72, 0.34),
+      0 12px 30px rgba(0, 0, 0, 0.8);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1.5px rgba(255, 236, 170, 0.88),
+      inset 0 0 26px rgba(255, 206, 92, 0.36),
+      0 0 32px rgba(255, 208, 96, 0.62),
+      0 12px 32px rgba(0, 0, 0, 0.84);
+  }
+}
+
+@keyframes honorMedallionGleam {
+  0% {
+    filter: drop-shadow(0 0 4px rgba(255, 214, 108, 0.45)) brightness(1);
+    transform: scale(0.92);
+  }
+  30% {
+    filter: drop-shadow(0 0 16px rgba(255, 228, 138, 0.95)) brightness(1.32);
+    transform: scale(1.08);
+  }
+  60% {
+    filter: drop-shadow(0 0 10px rgba(242, 188, 74, 0.72)) brightness(1.1);
+    transform: scale(1);
+  }
+  100% {
+    filter: drop-shadow(0 0 8px rgba(242, 188, 74, 0.58)) brightness(1.04);
+    transform: scale(1);
+  }
+}
+
+.honor-toast-enter {
+  overflow: hidden;
+  border-color: #f0c96d;
+  background: linear-gradient(180deg, #312416 0%, #1d150d 58%, #15100a 100%);
+  animation:
+    honorSlideIn 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards,
+    honorGoldAura 2.2s ease-in-out infinite;
+}
+
+.honor-toast-enter::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 224, 140, 0) 0%,
+    rgba(255, 232, 165, 0.16) 28%,
+    rgba(255, 248, 212, 0.52) 50%,
+    rgba(242, 190, 74, 0.2) 72%,
+    rgba(255, 224, 140, 0) 100%
+  );
+  animation: honorGoldShimmerSweep 2.4s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+}
+
+.honor-medallion-shimmer {
+  animation: honorMedallionGleam 1.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.honor-btn-glow {
+  position: relative;
+  overflow: hidden;
+  border-color: #f2cb72 !important;
+  box-shadow:
+    inset 0 0 12px rgba(245, 198, 92, 0.28),
+    0 0 14px rgba(245, 198, 92, 0.45);
+}
+
+.honor-btn-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 60%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 242, 190, 0.44) 50%,
+    transparent 100%
+  );
+  animation: honorGoldShimmerSweep 2s ease-in-out infinite;
+}
+
+.honor-card-unlocked {
+  position: relative;
+  overflow: hidden;
+}
+
+.honor-card-unlocked::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 238, 178, 0.22) 50%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-20deg);
+}
+
+.honor-card-unlocked:hover::after {
+  animation: honorGoldShimmerSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .honor-toast-enter,
+  .honor-toast-enter::after,
+  .honor-medallion-shimmer,
+  .honor-btn-glow::after,
+  .honor-card-unlocked:hover::after {
+    animation: none !important;
+  }
+}
+
+
