@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { BUILD_PLOTS, MAZE_WAYPOINTS } from './data';
+import { MAZE_WAYPOINTS } from './data';
 import { ProceduralTextureSet } from './textures';
 
 export interface AnimatedEnvHandles {
-  plotMeshes: Map<number, { group: THREE.Group; ring: THREE.Mesh; pad: THREE.Mesh }>;
+  terrainMesh: THREE.Mesh;
   roadColliderMeshes: THREE.Mesh[];
   waterUniforms: { uTime: { value: number } };
   banners: THREE.Mesh[];
@@ -34,46 +34,97 @@ export function distanceToMazeRoad(px: number, pz: number): number {
   return minD;
 }
 
-function terrainHeightAt(x: number, z: number): number {
-  // Keep playable battlefield valley relatively terraced and clear
-  const moatDist = Math.abs(x - 23.2 - Math.sin(z * 0.09) * 1.1);
-  if (moatDist < 2.2) {
-    return -1.35 * Math.cos((moatDist / 2.2) * (Math.PI * 0.5));
+export function moatCenterXAt(z: number): number {
+  return 23.2 + Math.sin(z * 0.09) * 1.1;
+}
+
+export function terrainHeightAt(x: number, z: number): number {
+  // Shimmering moat river valley
+  const moatDist = Math.abs(x - moatCenterXAt(z));
+  if (moatDist < 2.35) {
+    return -1.45 * Math.cos((moatDist / 2.35) * (Math.PI * 0.5));
   }
 
-  // Flat courtyard for Grand Citadel on the east side
-  if (x > 25.0 && x < 42.0 && z > -14 && z < 22) {
+  // Elevated courtyard for the Grand Citadel Castle on the east bank
+  if (x > 25.0 && x < 42.5 && z > -14 && z < 22) {
     return 0.55;
   }
 
-  // Smooth playable inner valley
+  // Smooth terraced playable valley where towers can be placed freely anywhere off-road
   const roadDist = distanceToMazeRoad(x, z);
-  const inPlayBounds = x > -31 && x < 24 && z > -21 && z < 21;
+  const inPlayBounds = x > -31 && x < 23.5 && z > -21 && z < 21;
 
   if (inPlayBounds) {
-    if (roadDist < 1.85) return 0.02;
-    const bank = Math.min(1, (roadDist - 1.85) / 2.2);
+    if (roadDist < 1.8) return 0.02;
+    const bank = Math.min(1, (roadDist - 1.8) / 2.0);
     const gentle =
-      Math.sin(x * 0.14) * Math.cos(z * 0.14) * 0.18 +
-      Math.sin(x * 0.31 + z * 0.27) * 0.06;
-    return 0.04 + bank * (0.36 + gentle);
+      Math.sin(x * 0.13) * Math.cos(z * 0.13) * 0.16 +
+      Math.sin(x * 0.29 + z * 0.25) * 0.05;
+    return 0.05 + bank * (0.38 + gentle);
   }
 
-  // Natural rolling hills and distant highland ridges around the valley perimeter
+  // Natural rolling highland ridges & mountain perimeter fading into horizon fog
   const edgeX = Math.max(0, Math.abs(x - 3) - 31);
   const edgeZ = Math.max(0, Math.abs(z) - 21);
   const edgeDist = Math.hypot(edgeX, edgeZ);
   const ridge =
-    Math.pow(Math.min(edgeDist / 26, 1.35), 1.45) * 14.0 +
-    Math.sin(x * 0.085) * Math.cos(z * 0.09) * 2.4 +
-    Math.sin(x * 0.19 - z * 0.15) * 1.1;
+    Math.pow(Math.min(edgeDist / 25, 1.45), 1.48) * 15.0 +
+    Math.sin(x * 0.082) * Math.cos(z * 0.088) * 2.6 +
+    Math.sin(x * 0.18 - z * 0.16) * 1.15;
 
   return 0.35 + Math.max(0, ridge);
+}
+
+/**
+ * Checks whether a world coordinate (x, z) is valid for free tower placement:
+ * Anywhere on grassy ground inside the battlefield outside the road, moat, portal, and castle!
+ */
+export function isValidFreeBuildTerrain(x: number, z: number): boolean {
+  // Inside playable battlefield perimeter
+  if (x < -28.0 || x > 21.0 || z < -19.2 || z > 19.2) return false;
+  // Clear of cobblestone maze road + curbs
+  if (distanceToMazeRoad(x, z) < 2.2) return false;
+  // Clear of river moat banks
+  if (Math.abs(x - moatCenterXAt(z)) < 2.85) return false;
+  // Clear of Dark Breach Portal area
+  if (Math.hypot(x - -29.2, z - -16.0) < 4.5) return false;
+  return true;
 }
 
 function createBannerGeometry(w: number, h: number): THREE.PlaneGeometry {
   const geo = new THREE.PlaneGeometry(w, h, 8, 4);
   geo.translate(w * 0.5, 0, 0);
+  return geo;
+}
+
+/** Creates a jagged star-sculpted pine bough crown for realistic multi-tiered conifers */
+function createSculptedPineTierGeometry(
+  bottomRadius: number,
+  height: number,
+  yOffset: number
+): THREE.BufferGeometry {
+  const radialSegs = 14;
+  const geo = new THREE.ConeGeometry(bottomRadius, height, radialSegs, 3, false);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r > 0.05) {
+      const angle = Math.atan2(z, x);
+      // Alternating bough tips & natural downward droop
+      const starWave = 1.0 + Math.sin(angle * 7) * 0.17 + Math.cos(angle * 5) * 0.09;
+      const heightRatio = (y + height * 0.5) / height; // 0 bottom -> 1 tip
+      const droop = (1 - heightRatio) * -0.14 * bottomRadius;
+      pos.setX(i, x * starWave);
+      pos.setZ(i, z * starWave);
+      pos.setY(i, y + droop + yOffset);
+    } else {
+      pos.setY(i, y + yOffset);
+    }
+  }
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -86,91 +137,87 @@ export function buildBattlefieldEnvironment(
 
   const banners: THREE.Mesh[] = [];
   const flameMeshes: THREE.Mesh[] = [];
+  const dynamicLights: Array<{ light: THREE.PointLight; base: number; phase: number }> = [];
   const roadColliderMeshes: THREE.Mesh[] = [];
-  const plotMeshes = new Map<
-    number,
-    { group: THREE.Group; ring: THREE.Mesh; pad: THREE.Mesh }
-  >();
 
-  // Shared PBR materials
+  // Shared high-detail PBR materials
   const stoneMat = new THREE.MeshStandardMaterial({
-    color: 0x9b968d,
+    color: 0xa29d93,
     map: textures.stoneColor,
     bumpMap: textures.stoneBump,
-    bumpScale: 0.12,
-    roughness: 0.88,
-    metalness: 0.04,
+    bumpScale: 0.15,
+    roughness: 0.84,
+    metalness: 0.05,
   });
 
   const darkStoneMat = new THREE.MeshStandardMaterial({
     color: 0x5c5b5a,
     map: textures.stoneColor,
     bumpMap: textures.stoneBump,
-    bumpScale: 0.14,
-    roughness: 0.9,
-    metalness: 0.06,
+    bumpScale: 0.16,
+    roughness: 0.88,
+    metalness: 0.07,
   });
 
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0x7c573a,
     map: textures.woodColor,
     bumpMap: textures.woodBump,
-    bumpScale: 0.08,
-    roughness: 0.82,
+    bumpScale: 0.1,
+    roughness: 0.8,
     metalness: 0.05,
   });
 
   const darkIronMat = new THREE.MeshStandardMaterial({
     color: 0x2c3038,
-    roughness: 0.38,
-    metalness: 0.85,
+    roughness: 0.34,
+    metalness: 0.88,
   });
 
   const goldTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd8a84b,
-    roughness: 0.24,
-    metalness: 0.9,
+    color: 0xdfa94a,
+    roughness: 0.22,
+    metalness: 0.92,
   });
 
   const slateRoofMat = new THREE.MeshStandardMaterial({
-    color: 0x303b4d,
+    color: 0x2e3b4f,
     map: textures.roofSlateColor,
-    roughness: 0.65,
-    metalness: 0.18,
+    roughness: 0.58,
+    metalness: 0.22,
   });
 
   const royalCrimsonMat = new THREE.MeshStandardMaterial({
-    color: 0x9b1f27,
-    roughness: 0.72,
-    metalness: 0.05,
+    color: 0xa41f28,
+    roughness: 0.68,
+    metalness: 0.06,
     side: THREE.DoubleSide,
   });
 
   const enemyBannerMat = new THREE.MeshStandardMaterial({
     color: 0x2a1420,
-    roughness: 0.78,
+    roughness: 0.76,
     metalness: 0.08,
     side: THREE.DoubleSide,
   });
 
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: 0xffa63b,
-  });
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xffaa38 });
 
   // ---------------------------------------------------------------------------
-  // 1. EXTENDED ROLLING HIGHLAND TERRAIN
+  // 1. EXTENDED HIGH-RESOLUTION SCULPTED HIGHLAND TERRAIN
   // ---------------------------------------------------------------------------
-  const terrainW = 175;
-  const terrainD = 145;
-  const terrainGeo = new THREE.PlaneGeometry(terrainW, terrainD, 130, 110);
+  const terrainW = 180;
+  const terrainD = 150;
+  const terrainGeo = new THREE.PlaneGeometry(terrainW, terrainD, 150, 125);
   terrainGeo.rotateX(-Math.PI / 2);
 
   const posAttr = terrainGeo.attributes.position;
   const colors = new Float32Array(posAttr.count * 3);
-  const cGrass = new THREE.Color(0x526b3e);
-  const cDirt = new THREE.Color(0x5a5040);
-  const cRock = new THREE.Color(0x616266);
-  const cBank = new THREE.Color(0x3e4b34);
+  const cGrass = new THREE.Color(0x526e3c);
+  const cLush = new THREE.Color(0x3f5b31);
+  const cDirt = new THREE.Color(0x5c503e);
+  const cRock = new THREE.Color(0x636569);
+  const cPeak = new THREE.Color(0x7c8085);
   const tmpColor = new THREE.Color();
 
   for (let i = 0; i < posAttr.count; i++) {
@@ -179,16 +226,19 @@ export function buildBattlefieldEnvironment(
     const h = terrainHeightAt(x, z);
     posAttr.setY(i, h);
 
-    if (h < -0.25) {
-      tmpColor.copy(cDirt).multiplyScalar(0.68);
-    } else if (h > 4.2) {
-      const t = Math.min(1, (h - 4.2) / 6.0);
+    if (h < -0.22) {
+      tmpColor.copy(cDirt).multiplyScalar(0.65);
+    } else if (h > 4.0) {
+      const t = Math.min(1, (h - 4.0) / 5.5);
       tmpColor.copy(cGrass).lerp(cRock, t);
-    } else if (distanceToMazeRoad(x, z) < 2.2) {
+      if (h > 10.5) {
+        tmpColor.lerp(cPeak, Math.min(1, (h - 10.5) / 5.0));
+      }
+    } else if (distanceToMazeRoad(x, z) < 2.25) {
       tmpColor.copy(cDirt);
     } else {
-      const n = (Math.sin(x * 0.17) * Math.cos(z * 0.17) + 1) * 0.5;
-      tmpColor.copy(cGrass).lerp(cBank, n * 0.45);
+      const n = (Math.sin(x * 0.16) * Math.cos(z * 0.16) + 1) * 0.5;
+      tmpColor.copy(cGrass).lerp(cLush, n * 0.55);
     }
     colors[i * 3] = tmpColor.r;
     colors[i * 3 + 1] = tmpColor.g;
@@ -201,8 +251,8 @@ export function buildBattlefieldEnvironment(
     vertexColors: true,
     map: textures.grassColor,
     bumpMap: textures.grassBump,
-    bumpScale: 0.08,
-    roughness: 0.92,
+    bumpScale: 0.11,
+    roughness: 0.9,
     metalness: 0.02,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -210,25 +260,25 @@ export function buildBattlefieldEnvironment(
   envGroup.add(terrainMesh);
 
   // ---------------------------------------------------------------------------
-  // 2. SHIMMERING CASTLE MOAT / VALLEY RIVER (PBR onBeforeCompile wave shimmer)
+  // 2. SHIMMERING CASTLE MOAT / VALLEY RIVER (PBR wave displacement & sheen)
   // ---------------------------------------------------------------------------
   const waterUniforms = { uTime: { value: 0 } };
-  const waterGeo = new THREE.PlaneGeometry(5.6, 130, 14, 90);
+  const waterGeo = new THREE.PlaneGeometry(5.8, 134, 16, 96);
   waterGeo.rotateX(-Math.PI / 2);
   const wPos = waterGeo.attributes.position;
   for (let i = 0; i < wPos.count; i++) {
     const vz = wPos.getZ(i);
     const vx = wPos.getX(i);
-    wPos.setX(i, vx + 23.2 + Math.sin(vz * 0.09) * 1.1);
+    wPos.setX(i, vx + moatCenterXAt(vz));
   }
   waterGeo.computeVertexNormals();
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x1e4a5e,
-    roughness: 0.14,
-    metalness: 0.65,
+    color: 0x1a4b63,
+    roughness: 0.12,
+    metalness: 0.72,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
   });
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = waterUniforms.uTime;
@@ -237,7 +287,7 @@ export function buildBattlefieldEnvironment(
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         transformed.y += sin(position.z * 0.65 + uTime * 2.2) * 0.045 + cos(position.x * 1.4 - uTime * 1.7) * 0.03;`
+         transformed.y += sin(position.z * 0.68 + uTime * 2.4) * 0.05 + cos(position.x * 1.5 - uTime * 1.8) * 0.035;`
       );
   };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -250,21 +300,23 @@ export function buildBattlefieldEnvironment(
   // ---------------------------------------------------------------------------
   const roadWidth = 2.65;
   const roadMat = new THREE.MeshStandardMaterial({
-    color: 0xb2aa9d,
+    color: 0xb6aea0,
     map: textures.cobbleColor,
     bumpMap: textures.cobbleBump,
-    bumpScale: 0.11,
-    roughness: 0.85,
-    metalness: 0.05,
+    bumpScale: 0.14,
+    roughness: 0.82,
+    metalness: 0.06,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
   const curbMat = new THREE.MeshStandardMaterial({
-    color: 0x736f67,
+    color: 0x76726a,
     map: textures.stoneColor,
-    roughness: 0.9,
+    bumpMap: textures.stoneBump,
+    bumpScale: 0.1,
+    roughness: 0.88,
     metalness: 0.04,
   });
 
@@ -278,7 +330,6 @@ export function buildBattlefieldEnvironment(
     const midX = (ax + bx) * 0.5;
     const midZ = (az + bz) * 0.5;
 
-    // Last segment crosses the moat as a timber drawbridge!
     const isBridgeSeg = i === MAZE_WAYPOINTS.length - 2;
 
     if (!isBridgeSeg) {
@@ -291,20 +342,18 @@ export function buildBattlefieldEnvironment(
       envGroup.add(segRoad);
       roadColliderMeshes.push(segRoad);
 
-      // Low carved stone maze curbs / dwarf walls framing each road channel
-      const curbGeo = new THREE.BoxGeometry(0.32, 0.42, Math.max(0.5, len - 1.2));
+      const curbGeo = new THREE.BoxGeometry(0.32, 0.4, Math.max(0.5, len - 1.2));
       for (const side of [-1, 1]) {
         const curb = new THREE.Mesh(curbGeo, curbMat);
         const nx = Math.cos(angle) * (roadWidth * 0.54) * side;
         const nz = -Math.sin(angle) * (roadWidth * 0.54) * side;
-        curb.position.set(midX + nx, 0.24, midZ + nz);
+        curb.position.set(midX + nx, 0.23, midZ + nz);
         curb.rotation.y = angle;
         curb.castShadow = true;
         curb.receiveShadow = true;
         envGroup.add(curb);
       }
     } else {
-      // Approach cobbles west of moat + grand Timber Drawbridge spanning the moat
       const bridgeRoad = new THREE.Mesh(
         new THREE.BoxGeometry(roadWidth, 0.22, len + 1.0),
         woodMat
@@ -317,22 +366,15 @@ export function buildBattlefieldEnvironment(
       envGroup.add(bridgeRoad);
       roadColliderMeshes.push(bridgeRoad);
 
-      // Stone bridge piers & timber railings with iron chains
       for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(
-          new THREE.BoxGeometry(0.24, 0.65, len + 0.4),
-          woodMat
-        );
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.65, len + 0.4), woodMat);
         rail.position.set(midX, 0.62, midZ + side * (roadWidth * 0.54));
         rail.rotation.y = angle;
         rail.castShadow = true;
         envGroup.add(rail);
 
         for (let p = -3.2; p <= 3.2; p += 3.2) {
-          const post = new THREE.Mesh(
-            new THREE.BoxGeometry(0.38, 1.15, 0.38),
-            stoneMat
-          );
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.15, 0.38), stoneMat);
           post.position.set(midX + p, 0.72, midZ + side * (roadWidth * 0.56));
           post.castShadow = true;
           envGroup.add(post);
@@ -361,10 +403,10 @@ export function buildBattlefieldEnvironment(
     g.add(bowl);
 
     const flame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22 * scale, 0.56 * scale, 6),
+      new THREE.ConeGeometry(0.22 * scale, 0.58 * scale, 6),
       flameMat
     );
-    flame.position.y = 2.15 * scale;
+    flame.position.y = 2.16 * scale;
     flame.userData.phase = Math.random() * Math.PI * 2;
     g.add(flame);
     flameMeshes.push(flame);
@@ -397,7 +439,6 @@ export function buildBattlefieldEnvironment(
     lintel.receiveShadow = true;
     arch.add(lintel);
 
-    // Battlement merlons atop the archway
     for (let m = -1.8; m <= 1.81; m += 0.9) {
       const merlon = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.48, 1.2), darkStoneMat);
       merlon.position.set(m, 4.48, 0);
@@ -405,9 +446,8 @@ export function buildBattlefieldEnvironment(
       arch.add(merlon);
     }
 
-    // Iron hanging lantern / flame on each pillar
     for (const s of [-1, 1]) {
-      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.45, 6), flameMat);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.46, 6), flameMat);
       flame.position.set(s * 1.75, 4.45, 0.45);
       flame.userData.phase = Math.random() * Math.PI * 2;
       arch.add(flame);
@@ -417,53 +457,40 @@ export function buildBattlefieldEnvironment(
     envGroup.add(arch);
   };
 
-  // Place 4 dramatic stone archways across key maze choke points
   addStoneArchway(-19, -10.0, 0);
   addStoneArchway(-13, 0.0, 0);
   addStoneArchway(-3, 2.0, 0);
   addStoneArchway(7, -1.5, 0);
   addStoneArchway(16, -3.5, 0);
 
-  // Decorative Maze Battlement Wall Segments separating lanes for true 3D labyrinth feel
-  const wallRuns: Array<[number, number, number, number]> = [
-    [-16.0, -11.5, 0.7, 3.6],
-    [-8.0, -10.8, 0.7, 2.2],
-    [-8.0, 1.5, 0.7, 2.0],
-    [2.0, -10.4, 0.7, 2.0],
-    [2.0, 2.0, 0.7, 2.0],
-    [11.4, -10.2, 0.7, 2.0],
-    [11.4, 4.0, 0.7, 2.0],
-  ];
-  for (const [wx, wz, ww, wd] of wallRuns) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(ww, 1.45, wd), darkStoneMat);
-    wall.position.set(wx, 0.85, wz);
-    wall.castShadow = true;
-    wall.receiveShadow = true;
-    envGroup.add(wall);
-    // Wall cap
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.16, 0.2, wd + 0.16), stoneMat);
-    cap.position.set(wx, 1.65, wz);
-    cap.castShadow = true;
-    envGroup.add(cap);
-  }
-
-  // Strategic torches illuminating the maze corners
+  // Corner torches along maze bends (kept tucked next to curbs so grassy centers stay wide open for free placement!)
   const torchSpots: Array<[number, number]> = [
-    [-21.5, -14.0],
-    [-23.2, -2.0],
-    [-15.2, 9.0],
-    [-5.2, -10.0],
-    [4.8, 10.8],
-    [9.2, -9.0],
-    [18.2, 2.0],
-    [18.2, 6.2],
+    [-21.2, -14.2],
+    [-23.2, -2.2],
+    [-15.2, 9.2],
+    [-5.0, -10.2],
+    [5.0, 11.0],
+    [9.0, -9.2],
+    [18.0, 2.0],
+    [18.0, 6.0],
   ];
   for (const [tx, tz] of torchSpots) {
-    addTorchPost(tx, terrainHeightAt(tx, tz), tz, 0.95);
+    addTorchPost(tx, terrainHeightAt(tx, tz), tz, 0.92);
   }
 
+  // Warm flickering battle PointLights (3 focal points: Portal, Maze Center, Citadel Gatehouse)
+  const addAccentLight = (x: number, y: number, z: number, color: number, intensity: number, dist: number) => {
+    const pl = new THREE.PointLight(color, intensity, dist, 1.6);
+    pl.position.set(x, y, z);
+    envGroup.add(pl);
+    dynamicLights.push({ light: pl, base: intensity, phase: x * 0.4 + z * 0.3 });
+  };
+  addAccentLight(-28.0, 4.2, -16.0, 0xff3b52, 22, 20);
+  addAccentLight(-3.0, 5.5, 2.0, 0xff9e44, 16, 22);
+  addAccentLight(24.5, 6.2, 4.0, 0xffb652, 28, 28);
+
   // ---------------------------------------------------------------------------
-  // 4. DARK SIEGE ENCAMPMENT & BREACH PORTAL (Spawn at [-28, -16])
+  // 4. DARK SIEGE ENCAMPMENT & BREACH PORTAL
   // ---------------------------------------------------------------------------
   const spawnGroup = new THREE.Group();
   spawnGroup.position.set(-29.2, 0.1, -16.0);
@@ -472,30 +499,29 @@ export function buildBattlefieldEnvironment(
 
   const obsidianMat = new THREE.MeshStandardMaterial({
     color: 0x222029,
-    roughness: 0.42,
-    metalness: 0.45,
+    roughness: 0.38,
+    metalness: 0.48,
   });
 
   for (const side of [-1, 1]) {
     const monolith = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.7, 1.05, 5.4, 6),
+      new THREE.CylinderGeometry(0.7, 1.05, 5.6, 6),
       obsidianMat
     );
-    monolith.position.set(side * 2.1, 2.7, 0);
+    monolith.position.set(side * 2.1, 2.8, 0);
     monolith.castShadow = true;
     spawnGroup.add(monolith);
 
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.7, 5), darkIronMat);
-    spike.position.set(side * 2.1, 6.1, 0);
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.75, 5), darkIronMat);
+    spike.position.set(side * 2.1, 6.3, 0);
     spike.castShadow = true;
     spawnGroup.add(spike);
 
-    // Dark war banner
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.5, 6), darkIronMat);
     pole.position.set(side * 3.3, 2.25, 1.0);
     spawnGroup.add(pole);
 
-    const bMesh = new THREE.Mesh(createBannerGeometry(1.1, 1.7), enemyBannerMat);
+    const bMesh = new THREE.Mesh(createBannerGeometry(1.15, 1.75), enemyBannerMat);
     bMesh.position.set(side * 3.3, 3.6, 1.0);
     bMesh.userData.phase = side * 1.3;
     spawnGroup.add(bMesh);
@@ -503,26 +529,24 @@ export function buildBattlefieldEnvironment(
   }
 
   const spawnBeam = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.0, 1.3), obsidianMat);
-  spawnBeam.position.set(0, 5.1, 0);
+  spawnBeam.position.set(0, 5.2, 0);
   spawnBeam.castShadow = true;
   spawnGroup.add(spawnBeam);
 
-  // Glowing dark crimson-violet breach portal vortex
   const portalCoreMat = new THREE.MeshStandardMaterial({
     color: 0x5c1028,
-    emissive: 0xc92a48,
-    emissiveIntensity: 1.8,
-    roughness: 0.25,
+    emissive: 0xd92646,
+    emissiveIntensity: 2.1,
+    roughness: 0.22,
     metalness: 0.2,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.86,
     side: THREE.DoubleSide,
   });
-  const portalCore = new THREE.Mesh(new THREE.CircleGeometry(1.85, 24), portalCoreMat);
-  portalCore.position.set(0, 2.5, 0);
+  const portalCore = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), portalCoreMat);
+  portalCore.position.set(0, 2.55, 0);
   spawnGroup.add(portalCore);
 
-  // Spiked war palisades flanking the breach gate
   for (let s = -5.5; s <= 5.5; s += 0.9) {
     if (Math.abs(s) < 2.6) continue;
     const stake = new THREE.Mesh(new THREE.ConeGeometry(0.18, 2.5, 5), woodMat);
@@ -533,20 +557,18 @@ export function buildBattlefieldEnvironment(
   }
 
   // ---------------------------------------------------------------------------
-  // 5. THE GRAND CITADEL CASTLE (East Fortress at x = 26..38, z = 4)
+  // 5. THE GRAND CITADEL CASTLE
   // ---------------------------------------------------------------------------
   const castle = new THREE.Group();
   castle.position.set(30.5, 0.55, 4.0);
   envGroup.add(castle);
 
-  // Massive terraced stone citadel plinth
   const plinth = new THREE.Mesh(new THREE.BoxGeometry(11.5, 1.6, 15.5), darkStoneMat);
   plinth.position.set(0.6, 0.6, 0);
   plinth.castShadow = true;
   plinth.receiveShadow = true;
   castle.add(plinth);
 
-  // Front Curtain Wall (split for the grand arched gatehouse)
   const leftCurtain = new THREE.Mesh(new THREE.BoxGeometry(1.6, 5.2, 5.2), stoneMat);
   leftCurtain.position.set(-4.6, 3.6, -4.6);
   leftCurtain.castShadow = true;
@@ -559,13 +581,11 @@ export function buildBattlefieldEnvironment(
   rightCurtain.receiveShadow = true;
   castle.add(rightCurtain);
 
-  // Gatehouse upper bridge & battlements
   const gateBridge = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.4, 4.6), stoneMat);
   gateBridge.position.set(-4.6, 5.4, 0);
   gateBridge.castShadow = true;
   castle.add(gateBridge);
 
-  // Iron Portcullis Grille inside the grand gate
   const portcullisGroup = new THREE.Group();
   portcullisGroup.position.set(-5.35, 2.5, 0);
   for (let gz = -1.3; gz <= 1.31; gz += 0.44) {
@@ -580,7 +600,6 @@ export function buildBattlefieldEnvironment(
   }
   castle.add(portcullisGroup);
 
-  // Dark recessed gate tunnel
   const gateVoid = new THREE.Mesh(
     new THREE.BoxGeometry(1.4, 3.4, 3.2),
     new THREE.MeshStandardMaterial({ color: 0x0e0f14, roughness: 0.95 })
@@ -588,7 +607,6 @@ export function buildBattlefieldEnvironment(
   gateVoid.position.set(-4.3, 2.4, 0);
   castle.add(gateVoid);
 
-  // Side & Rear Curtain Walls
   const northWall = new THREE.Mesh(new THREE.BoxGeometry(10.5, 5.0, 1.5), stoneMat);
   northWall.position.set(0.4, 3.5, -6.9);
   northWall.castShadow = true;
@@ -606,7 +624,15 @@ export function buildBattlefieldEnvironment(
   rearWall.castShadow = true;
   castle.add(rearWall);
 
-  // Helper to construct detailed cylindrical crenellated castle turrets with conical slate roofs
+  // Curtain wall crenellations (merlons)
+  for (let mz = -6.2; mz <= 6.2; mz += 1.4) {
+    if (Math.abs(mz) < 2.2) continue;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.65, 0.7), stoneMat);
+    m.position.set(-5.0, 6.45, mz);
+    m.castShadow = true;
+    castle.add(m);
+  }
+
   const addCastleTurret = (
     tx: number,
     tz: number,
@@ -618,7 +644,7 @@ export function buildBattlefieldEnvironment(
     tGroup.position.set(tx, 1.0, tz);
 
     const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 0.95, radius * 1.08, height, 12),
+      new THREE.CylinderGeometry(radius * 0.95, radius * 1.08, height, 14),
       stoneMat
     );
     shaft.position.y = height * 0.5;
@@ -626,16 +652,14 @@ export function buildBattlefieldEnvironment(
     shaft.receiveShadow = true;
     tGroup.add(shaft);
 
-    // Corbelled crown ring
     const crown = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 1.15, radius * 0.98, 0.7, 12),
+      new THREE.CylinderGeometry(radius * 1.15, radius * 0.98, 0.72, 14),
       darkStoneMat
     );
     crown.position.y = height + 0.1;
     crown.castShadow = true;
     tGroup.add(crown);
 
-    // Merlons around turret parapet
     const merlonCount = 8;
     for (let m = 0; m < merlonCount; m++) {
       const a = (m / merlonCount) * Math.PI * 2;
@@ -650,27 +674,25 @@ export function buildBattlefieldEnvironment(
       tGroup.add(merlon);
     }
 
-    // Steep conical medieval slate roof
-    const roofH = radius * 2.15;
+    const roofH = radius * 2.2;
     const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(radius * 1.24, roofH, 12),
+      new THREE.ConeGeometry(radius * 1.24, roofH, 14),
       slateRoofMat
     );
     roof.position.y = height + 0.55 + roofH * 0.5;
     roof.castShadow = true;
     tGroup.add(roof);
 
-    // Gilded finial spire
     const finial = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.08, 1.5, 6),
+      new THREE.CylinderGeometry(0.05, 0.08, 1.55, 6),
       goldTrimMat
     );
-    finial.position.y = height + 0.55 + roofH + 0.65;
+    finial.position.y = height + 0.55 + roofH + 0.68;
     tGroup.add(finial);
 
     if (hasBanner) {
-      const bMesh = new THREE.Mesh(createBannerGeometry(1.5, 0.72), royalCrimsonMat);
-      bMesh.position.set(0, height + 0.55 + roofH + 1.0, 0);
+      const bMesh = new THREE.Mesh(createBannerGeometry(1.6, 0.76), royalCrimsonMat);
+      bMesh.position.set(0, height + 0.55 + roofH + 1.05, 0);
       bMesh.userData.phase = tx * 0.3 + tz * 0.2;
       tGroup.add(bMesh);
       banners.push(bMesh);
@@ -679,93 +701,83 @@ export function buildBattlefieldEnvironment(
     castle.add(tGroup);
   };
 
-  // Twin Gatehouse Towers (framing the drawbridge)
-  addCastleTurret(-4.8, -2.55, 1.45, 7.6, true);
-  addCastleTurret(-4.8, 2.55, 1.45, 7.6, true);
-
-  // Four Outer Bastion Corner Towers
-  addCastleTurret(-4.6, -7.2, 1.65, 6.8, false);
-  addCastleTurret(-4.6, 7.2, 1.65, 6.8, false);
-  addCastleTurret(5.4, -7.2, 1.75, 7.8, true);
-  addCastleTurret(5.4, 7.2, 1.75, 7.8, true);
+  addCastleTurret(-4.8, -2.55, 1.48, 7.8, true);
+  addCastleTurret(-4.8, 2.55, 1.48, 7.8, true);
+  addCastleTurret(-4.6, -7.2, 1.65, 6.9, false);
+  addCastleTurret(-4.6, 7.2, 1.65, 6.9, false);
+  addCastleTurret(5.4, -7.2, 1.78, 8.0, true);
+  addCastleTurret(5.4, 7.2, 1.78, 8.0, true);
 
   // SOARING CENTRAL ROYAL KEEP
-  const keepBase = new THREE.Mesh(new THREE.BoxGeometry(5.6, 10.6, 6.4), stoneMat);
-  keepBase.position.set(0.9, 6.3, 0);
+  const keepBase = new THREE.Mesh(new THREE.BoxGeometry(5.8, 10.8, 6.6), stoneMat);
+  keepBase.position.set(0.9, 6.4, 0);
   keepBase.castShadow = true;
   keepBase.receiveShadow = true;
   castle.add(keepBase);
 
-  // Upper Citadel Donjon Spire
-  const keepUpper = new THREE.Mesh(new THREE.BoxGeometry(4.0, 4.4, 4.4), darkStoneMat);
-  keepUpper.position.set(0.9, 13.4, 0);
+  const keepUpper = new THREE.Mesh(new THREE.BoxGeometry(4.1, 4.6, 4.5), darkStoneMat);
+  keepUpper.position.set(0.9, 13.6, 0);
   keepUpper.castShadow = true;
   castle.add(keepUpper);
 
-  // Pitched Royal Pyramid Roof
-  const keepRoof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 4.8, 4), slateRoofMat);
-  keepRoof.position.set(0.9, 17.8, 0);
+  const keepRoof = new THREE.Mesh(new THREE.ConeGeometry(3.5, 5.0, 4), slateRoofMat);
+  keepRoof.position.set(0.9, 18.2, 0);
   keepRoof.rotation.y = Math.PI * 0.25;
   keepRoof.castShadow = true;
   castle.add(keepRoof);
 
-  // Golden Crown Spire & Royal Standard atop the Keep
-  const grandPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.2, 8), goldTrimMat);
-  grandPole.position.set(0.9, 21.4, 0);
+  const grandPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.3, 8), goldTrimMat);
+  grandPole.position.set(0.9, 21.8, 0);
   castle.add(grandPole);
 
-  const royalStandard = new THREE.Mesh(createBannerGeometry(2.6, 1.25), royalCrimsonMat);
-  royalStandard.position.set(0.9, 22.1, 0);
+  const royalStandard = new THREE.Mesh(createBannerGeometry(2.8, 1.35), royalCrimsonMat);
+  royalStandard.position.set(0.9, 22.5, 0);
   royalStandard.userData.phase = 0.5;
   castle.add(royalStandard);
   banners.push(royalStandard);
 
-  // Warm Glowing Stained-Glass Rose Window facing the battlefield!
   const windowGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xffd27d,
+    color: 0xffd584,
     emissive: 0xffa838,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
+    emissiveIntensity: 1.5,
+    roughness: 0.18,
   });
-  const roseRing = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.16, 8, 20), goldTrimMat);
-  roseRing.position.set(-1.92, 8.6, 0);
+  const roseRing = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.16, 8, 22), goldTrimMat);
+  roseRing.position.set(-2.02, 8.7, 0);
   roseRing.rotation.y = Math.PI * 0.5;
   castle.add(roseRing);
 
-  const roseGlass = new THREE.Mesh(new THREE.CircleGeometry(1.05, 16), windowGlowMat);
-  roseGlass.position.set(-1.95, 8.6, 0);
+  const roseGlass = new THREE.Mesh(new THREE.CircleGeometry(1.06, 18), windowGlowMat);
+  roseGlass.position.set(-2.05, 8.7, 0);
   roseGlass.rotation.y = -Math.PI * 0.5;
   castle.add(roseGlass);
 
-  // Tall gothic lit windows on keep
-  for (const wz of [-1.7, 1.7]) {
-    const win = new THREE.Mesh(new THREE.PlaneGeometry(0.65, 1.75), windowGlowMat);
-    win.position.set(-1.93, 5.8, wz);
+  for (const wz of [-1.75, 1.75]) {
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 1.85), windowGlowMat);
+    win.position.set(-2.03, 5.8, wz);
     win.rotation.y = -Math.PI * 0.5;
     castle.add(win);
   }
 
-  // Parapet Braziers atop the Gatehouse
   for (const bz of [-2.55, 2.55]) {
-    const f = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.85, 6), flameMat);
+    const f = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.9, 6), flameMat);
     f.position.set(-5.7, 6.9, bz * 0.55);
     f.userData.phase = bz;
     castle.add(f);
     flameMeshes.push(f);
   }
 
-  // Reactive Castle Damage Fire Group (becomes visible if castle takes heavy damage)
   const castleFireGroup = new THREE.Group();
   castleFireGroup.visible = false;
   const dmgFlameMat = new THREE.MeshBasicMaterial({ color: 0xff5a1f });
   const dmgSpots: Array<[number, number, number]> = [
     [-4.6, 6.8, -1.6],
     [-4.6, 6.8, 1.6],
-    [-1.4, 11.4, 1.5],
-    [0.9, 12.0, -2.0],
+    [-1.4, 11.6, 1.5],
+    [0.9, 12.2, -2.0],
   ];
   for (const [fx, fy, fz] of dmgSpots) {
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.9, 6), dmgFlameMat);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.68, 2.0, 6), dmgFlameMat);
     cone.position.set(fx, fy, fz);
     cone.userData.phase = fx + fz;
     castleFireGroup.add(cone);
@@ -773,69 +785,20 @@ export function buildBattlefieldEnvironment(
   castle.add(castleFireGroup);
 
   // ---------------------------------------------------------------------------
-  // 6. 26 TACTICAL ELEVATED BASTION BUILD PLOTS
+  // 6. HIGH-DETAIL SCULPTED FORESTS (5-Tier Pines + Multi-Cluster Medieval Oaks + Shrubs!)
   // ---------------------------------------------------------------------------
-  const plotBaseMat = new THREE.MeshStandardMaterial({
-    color: 0x87837a,
-    map: textures.stoneColor,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.08,
-    roughness: 0.84,
-    metalness: 0.08,
-  });
-
-  const plotRingGeo = new THREE.RingGeometry(1.18, 1.38, 8);
-  plotRingGeo.rotateX(-Math.PI / 2);
-
-  for (const plot of BUILD_PLOTS) {
-    const pGroup = new THREE.Group();
-    const groundY = Math.max(0.18, terrainHeightAt(plot.x, plot.z));
-    pGroup.position.set(plot.x, groundY, plot.z);
-
-    // Octagonal stone bastion foundation
-    const plinthMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.42, 1.65, 0.42, 8),
-      plotBaseMat
-    );
-    plinthMesh.position.y = 0.14;
-    plinthMesh.castShadow = true;
-    plinthMesh.receiveShadow = true;
-    plinthMesh.userData = { plotId: plot.id, isPlot: true };
-    pGroup.add(plinthMesh);
-
-    // Subtle brass inlaid build-slot ring
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0xc99c4c,
-      emissive: 0x3b2c10,
-      emissiveIntensity: 0.35,
-      roughness: 0.35,
-      metalness: 0.8,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const ring = new THREE.Mesh(plotRingGeo, ringMat);
-    ring.position.y = 0.37;
-    ring.rotation.y = Math.PI / 8;
-    pGroup.add(ring);
-
-    // Four small corner stone studs
-    for (let c = 0; c < 4; c++) {
-      const a = (c / 4) * Math.PI * 2 + Math.PI / 4;
-      const stud = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), darkStoneMat);
-      stud.position.set(Math.cos(a) * 1.25, 0.38, Math.sin(a) * 1.25);
-      pGroup.add(stud);
-    }
-
-    envGroup.add(pGroup);
-    plotMeshes.set(plot.id, { group: pGroup, ring, pad: plinthMesh });
-  }
-
-  // ---------------------------------------------------------------------------
-  // 7. INSTANCED HIGHLAND PINE FORESTS & WEATHERED BOULDERS (Zero Void Edge!)
-  // ---------------------------------------------------------------------------
-  const treePositions: Array<{ x: number; y: number; z: number; s: number; r: number }> = [];
-  const rockPositions: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; r: number }> = [];
+  const pinePositions: Array<{ x: number; y: number; z: number; s: number; r: number }> = [];
+  const oakPositions: Array<{ x: number; y: number; z: number; s: number; r: number; autumn: boolean }> = [];
+  const shrubPositions: Array<{ x: number; y: number; z: number; s: number; r: number }> = [];
+  const rockPositions: Array<{
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    r: number;
+  }> = [];
 
   let seed = 9871;
   const rand = () => {
@@ -843,113 +806,249 @@ export function buildBattlefieldEnvironment(
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < 420; i++) {
-    const x = -72 + rand() * 144;
-    const z = -60 + rand() * 120;
+  for (let i = 0; i < 620; i++) {
+    const x = -76 + rand() * 152;
+    const z = -64 + rand() * 128;
 
-    // Exclude river channel, castle footprint, maze road, and build plots
-    if (Math.abs(x - 23.2 - Math.sin(z * 0.09) * 1.1) < 3.6) continue;
-    if (x > 24.0 && x < 42.5 && z > -10.5 && z < 18.5) continue;
-    if (distanceToMazeRoad(x, z) < 3.3) continue;
-    let nearPlot = false;
-    for (const p of BUILD_PLOTS) {
-      if (Math.hypot(x - p.x, z - p.z) < 2.8) {
-        nearPlot = true;
-        break;
-      }
-    }
-    if (nearPlot) continue;
-
-    // Keep immediate central playable corridor uncluttered so towers stay clearly visible
-    if (x > -27 && x < 21 && z > -17 && z < 16 && rand() < 0.72) continue;
+    // Exclude moat channel, castle courtyard, road corridor, and inner free-build battlefield
+    if (Math.abs(x - moatCenterXAt(z)) < 3.6) continue;
+    if (x > 24.0 && x < 43.0 && z > -11.0 && z < 19.0) continue;
+    if (distanceToMazeRoad(x, z) < 3.4) continue;
+    // Keep playable free-build meadow wide open for placing towers anywhere!
+    if (x > -28.5 && x < 21.5 && z > -19.5 && z < 19.5) continue;
 
     const y = terrainHeightAt(x, z);
-    treePositions.push({
-      x,
-      y: y - 0.1,
-      z,
-      s: 0.78 + rand() * 0.65,
-      r: rand() * Math.PI * 2,
-    });
+    const s = 0.85 + rand() * 0.72;
+    const r = rand() * Math.PI * 2;
+
+    // Mix rugged alpine pines on high ridges with broadleaf medieval oaks in lower meadows
+    if (y > 3.2 || rand() < 0.68) {
+      pinePositions.push({ x, y: y - 0.12, z, s, r });
+    } else {
+      oakPositions.push({ x, y: y - 0.12, z, s: s * 0.95, r, autumn: rand() < 0.28 });
+    }
   }
 
-  // Multi-tier conifer trees via 3 InstancedMeshes (trunk + lower boughs + upper crown)
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 1.6, 6);
-  trunkGeo.translate(0, 0.8, 0);
-  const foliageLowGeo = new THREE.ConeGeometry(1.35, 2.5, 7);
-  foliageLowGeo.translate(0, 2.35, 0);
-  const foliageHighGeo = new THREE.ConeGeometry(0.95, 2.2, 7);
-  foliageHighGeo.translate(0, 3.85, 0);
+  // A. HIGH-DETAIL 5-PART SCULPTED ALPINE PINES (Bark trunk + flared roots + 4 jagged layered bough tiers!)
+  const barkMat = new THREE.MeshStandardMaterial({
+    color: 0x563d2b,
+    map: textures.barkColor,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const pineLeafMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.02,
+    flatShading: true,
+  });
 
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3525, roughness: 0.94 });
-  const pineMat = new THREE.MeshStandardMaterial({ color: 0x355332, roughness: 0.88 });
+  const pineTrunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 2.2, 8);
+  pineTrunkGeo.translate(0, 1.1, 0);
+  const pineTier1Geo = createSculptedPineTierGeometry(1.72, 1.85, 2.15);
+  const pineTier2Geo = createSculptedPineTierGeometry(1.38, 1.75, 3.18);
+  const pineTier3Geo = createSculptedPineTierGeometry(1.02, 1.55, 4.18);
+  const pineTier4Geo = createSculptedPineTierGeometry(0.64, 1.32, 5.05);
 
-  const count = treePositions.length;
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const lowInst = new THREE.InstancedMesh(foliageLowGeo, pineMat, count);
-  const highInst = new THREE.InstancedMesh(foliageHighGeo, pineMat, count);
-  trunkInst.castShadow = true;
-  lowInst.castShadow = true;
-  highInst.castShadow = true;
-  lowInst.receiveShadow = true;
+  const pCount = pinePositions.length;
+  const pTrunk = new THREE.InstancedMesh(pineTrunkGeo, barkMat, pCount);
+  const pT1 = new THREE.InstancedMesh(pineTier1Geo, pineLeafMat, pCount);
+  const pT2 = new THREE.InstancedMesh(pineTier2Geo, pineLeafMat, pCount);
+  const pT3 = new THREE.InstancedMesh(pineTier3Geo, pineLeafMat, pCount);
+  const pT4 = new THREE.InstancedMesh(pineTier4Geo, pineLeafMat, pCount);
+
+  for (const m of [pTrunk, pT1, pT2, pT3, pT4]) {
+    m.castShadow = true;
+    m.receiveShadow = true;
+  }
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
-  treePositions.forEach((tp, idx) => {
+  pinePositions.forEach((tp, idx) => {
     dummy.position.set(tp.x, tp.y, tp.z);
-    dummy.rotation.set(0, tp.r, 0);
-    dummy.scale.setScalar(tp.s);
+    dummy.rotation.set((rand() - 0.5) * 0.06, tp.r, (rand() - 0.5) * 0.06);
+    dummy.scale.set(tp.s, tp.s * (0.94 + rand() * 0.2), tp.s);
     dummy.updateMatrix();
-    trunkInst.setMatrixAt(idx, dummy.matrix);
-    lowInst.setMatrixAt(idx, dummy.matrix);
-    highInst.setMatrixAt(idx, dummy.matrix);
+    pTrunk.setMatrixAt(idx, dummy.matrix);
+    pT1.setMatrixAt(idx, dummy.matrix);
 
-    const shade = 0.78 + rand() * 0.36;
-    tint.setRGB(0.22 * shade, 0.36 * shade, 0.2 * shade);
-    lowInst.setColorAt(idx, tint);
-    tint.setRGB(0.25 * shade, 0.42 * shade, 0.23 * shade);
-    highInst.setColorAt(idx, tint);
+    // Twist upper tiers slightly for organic branching silhouettes
+    dummy.rotation.y = tp.r + 0.45;
+    dummy.updateMatrix();
+    pT2.setMatrixAt(idx, dummy.matrix);
+
+    dummy.rotation.y = tp.r + 0.95;
+    dummy.updateMatrix();
+    pT3.setMatrixAt(idx, dummy.matrix);
+
+    dummy.rotation.y = tp.r + 1.5;
+    dummy.updateMatrix();
+    pT4.setMatrixAt(idx, dummy.matrix);
+
+    const shade = 0.78 + rand() * 0.34;
+    // Deep forest shadow at lower boughs -> sunlit highland pine green at crown!
+    tint.setRGB(0.14 * shade, 0.27 * shade, 0.14 * shade);
+    pT1.setColorAt(idx, tint);
+    tint.setRGB(0.18 * shade, 0.33 * shade, 0.16 * shade);
+    pT2.setColorAt(idx, tint);
+    tint.setRGB(0.22 * shade, 0.39 * shade, 0.18 * shade);
+    pT3.setColorAt(idx, tint);
+    tint.setRGB(0.28 * shade, 0.46 * shade, 0.21 * shade);
+    pT4.setColorAt(idx, tint);
   });
-  trunkInst.instanceMatrix.needsUpdate = true;
-  lowInst.instanceMatrix.needsUpdate = true;
-  highInst.instanceMatrix.needsUpdate = true;
-  if (lowInst.instanceColor) lowInst.instanceColor.needsUpdate = true;
-  if (highInst.instanceColor) highInst.instanceColor.needsUpdate = true;
-  trunkInst.computeBoundingSphere();
-  lowInst.computeBoundingSphere();
-  highInst.computeBoundingSphere();
-  envGroup.add(trunkInst, lowInst, highInst);
 
-  // Weathered Boulders scattered on hills and riverbanks
-  for (let i = 0; i < 95; i++) {
-    const x = -65 + rand() * 130;
-    const z = -52 + rand() * 104;
-    if (distanceToMazeRoad(x, z) < 2.8) continue;
-    if (x > 25 && x < 40 && z > -9 && z < 17) continue;
-    let nearPlot = false;
-    for (const p of BUILD_PLOTS) {
-      if (Math.hypot(x - p.x, z - p.z) < 2.5) {
-        nearPlot = true;
-        break;
-      }
+  for (const m of [pTrunk, pT1, pT2, pT3, pT4]) {
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    m.computeBoundingSphere();
+  }
+  envGroup.add(pTrunk, pT1, pT2, pT3, pT4);
+
+  // B. HIGH-DETAIL MEDIEVAL OAK BROADLEAF TREES (Trunk + forked limbs + 4 lush canopy lobes!)
+  const oakCount = oakPositions.length;
+  if (oakCount > 0) {
+    const oakTrunkGeo = new THREE.CylinderGeometry(0.18, 0.38, 2.35, 8);
+    oakTrunkGeo.translate(0, 1.15, 0);
+    const oakBranchGeo = new THREE.CylinderGeometry(0.1, 0.16, 1.45, 6);
+    oakBranchGeo.rotateZ(0.55);
+    oakBranchGeo.translate(0.45, 2.2, 0);
+
+    const canopyMainGeo = new THREE.IcosahedronGeometry(1.38, 1);
+    canopyMainGeo.scale(1.15, 0.85, 1.1);
+    canopyMainGeo.translate(0, 3.25, 0);
+
+    const canopyLeftGeo = new THREE.IcosahedronGeometry(1.02, 1);
+    canopyLeftGeo.translate(-0.88, 2.8, 0.45);
+
+    const canopyRightGeo = new THREE.IcosahedronGeometry(1.06, 1);
+    canopyRightGeo.translate(0.92, 2.95, -0.35);
+
+    const canopyTopGeo = new THREE.IcosahedronGeometry(0.92, 1);
+    canopyTopGeo.translate(0.1, 4.05, 0.15);
+
+    const oakLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.02,
+      flatShading: true,
+    });
+
+    const oTrunk = new THREE.InstancedMesh(oakTrunkGeo, barkMat, oakCount);
+    const oBranch = new THREE.InstancedMesh(oakBranchGeo, barkMat, oakCount);
+    const oMain = new THREE.InstancedMesh(canopyMainGeo, oakLeafMat, oakCount);
+    const oLeft = new THREE.InstancedMesh(canopyLeftGeo, oakLeafMat, oakCount);
+    const oRight = new THREE.InstancedMesh(canopyRightGeo, oakLeafMat, oakCount);
+    const oTop = new THREE.InstancedMesh(canopyTopGeo, oakLeafMat, oakCount);
+
+    for (const m of [oTrunk, oBranch, oMain, oLeft, oRight, oTop]) {
+      m.castShadow = true;
+      m.receiveShadow = true;
     }
-    if (nearPlot) continue;
+
+    oakPositions.forEach((op, idx) => {
+      dummy.position.set(op.x, op.y, op.z);
+      dummy.rotation.set(0, op.r, 0);
+      dummy.scale.setScalar(op.s);
+      dummy.updateMatrix();
+
+      oTrunk.setMatrixAt(idx, dummy.matrix);
+      oBranch.setMatrixAt(idx, dummy.matrix);
+      oMain.setMatrixAt(idx, dummy.matrix);
+      oLeft.setMatrixAt(idx, dummy.matrix);
+      oRight.setMatrixAt(idx, dummy.matrix);
+      oTop.setMatrixAt(idx, dummy.matrix);
+
+      const v = 0.8 + rand() * 0.3;
+      if (op.autumn) {
+        // Warm medieval golden-amber autumn oak foliage!
+        tint.setRGB(0.62 * v, 0.39 * v, 0.14 * v);
+        oMain.setColorAt(idx, tint);
+        tint.setRGB(0.55 * v, 0.31 * v, 0.12 * v);
+        oLeft.setColorAt(idx, tint);
+        tint.setRGB(0.68 * v, 0.44 * v, 0.15 * v);
+        oRight.setColorAt(idx, tint);
+        tint.setRGB(0.75 * v, 0.52 * v, 0.18 * v);
+        oTop.setColorAt(idx, tint);
+      } else {
+        // Rich highland sunlit oak green
+        tint.setRGB(0.24 * v, 0.44 * v, 0.17 * v);
+        oMain.setColorAt(idx, tint);
+        tint.setRGB(0.19 * v, 0.36 * v, 0.14 * v);
+        oLeft.setColorAt(idx, tint);
+        tint.setRGB(0.27 * v, 0.48 * v, 0.19 * v);
+        oRight.setColorAt(idx, tint);
+        tint.setRGB(0.34 * v, 0.54 * v, 0.21 * v);
+        oTop.setColorAt(idx, tint);
+      }
+    });
+
+    for (const m of [oTrunk, oBranch, oMain, oLeft, oRight, oTop]) {
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.computeBoundingSphere();
+    }
+    envGroup.add(oTrunk, oBranch, oMain, oLeft, oRight, oTop);
+  }
+
+  // C. LUSH SCATTERED SHRUBS & RIVERBANK FERNS
+  for (let i = 0; i < 190; i++) {
+    const x = -54 + rand() * 108;
+    const z = -44 + rand() * 88;
+    if (distanceToMazeRoad(x, z) < 2.3) continue;
+    if (Math.abs(x - moatCenterXAt(z)) < 2.2) continue;
+    if (x > 25 && x < 41 && z > -10 && z < 18) continue;
+    // Keep shrubs low & non-intrusive around outer fringes & riverbanks
+    if (x > -26 && x < 19 && z > -17 && z < 17 && rand() < 0.7) continue;
+    const y = terrainHeightAt(x, z);
+    shrubPositions.push({ x, y: y - 0.05, z, s: 0.45 + rand() * 0.55, r: rand() * Math.PI * 2 });
+  }
+  const shrubGeo = new THREE.DodecahedronGeometry(0.62, 1);
+  shrubGeo.scale(1.25, 0.62, 1.15);
+  const shrubMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.9,
+    flatShading: true,
+  });
+  const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubPositions.length);
+  shrubInst.receiveShadow = true;
+  shrubPositions.forEach((sp, idx) => {
+    dummy.position.set(sp.x, sp.y + 0.2, sp.z);
+    dummy.rotation.set(0, sp.r, 0);
+    dummy.scale.setScalar(sp.s);
+    dummy.updateMatrix();
+    shrubInst.setMatrixAt(idx, dummy.matrix);
+    const v = 0.78 + rand() * 0.35;
+    tint.setRGB(0.24 * v, 0.41 * v, 0.18 * v);
+    shrubInst.setColorAt(idx, tint);
+  });
+  shrubInst.instanceMatrix.needsUpdate = true;
+  if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+  shrubInst.computeBoundingSphere();
+  envGroup.add(shrubInst);
+
+  // D. WEATHERED BOULDERS ON HILLS & RIVERBANKS
+  for (let i = 0; i < 110; i++) {
+    const x = -66 + rand() * 132;
+    const z = -54 + rand() * 108;
+    if (distanceToMazeRoad(x, z) < 2.8) continue;
+    if (x > 25 && x < 41 && z > -9 && z < 17) continue;
+    if (x > -27 && x < 20 && z > -18 && z < 18 && rand() < 0.85) continue;
     const y = terrainHeightAt(x, z);
     rockPositions.push({
       x,
       y: y - 0.12,
       z,
-      sx: 0.55 + rand() * 1.15,
-      sy: 0.4 + rand() * 0.75,
-      sz: 0.55 + rand() * 1.1,
+      sx: 0.55 + rand() * 1.25,
+      sy: 0.4 + rand() * 0.8,
+      sz: 0.55 + rand() * 1.15,
       r: rand() * Math.PI * 2,
     });
   }
 
-  const rockGeo = new THREE.DodecahedronGeometry(0.85, 0);
+  const rockGeo = new THREE.DodecahedronGeometry(0.88, 1);
   const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x727375,
-    roughness: 0.92,
+    color: 0x76777a,
+    roughness: 0.9,
     metalness: 0.06,
     flatShading: true,
   });
@@ -962,7 +1061,7 @@ export function buildBattlefieldEnvironment(
     dummy.scale.set(rp.sx, rp.sy, rp.sz);
     dummy.updateMatrix();
     rockInst.setMatrixAt(idx, dummy.matrix);
-    const v = 0.75 + rand() * 0.35;
+    const v = 0.74 + rand() * 0.36;
     tint.setRGB(0.55 * v, 0.54 * v, 0.52 * v);
     rockInst.setColorAt(idx, tint);
   });
@@ -972,28 +1071,69 @@ export function buildBattlefieldEnvironment(
   envGroup.add(rockInst);
 
   // ---------------------------------------------------------------------------
-  // ANIMATION UPDATE (Water ripples, fluttering royal banners, flickering torches)
+  // 7. AMBIENT DRIFTING SUN MOTES & BATTLE EMBERS
+  // ---------------------------------------------------------------------------
+  const moteCount = 90;
+  const motePositions = new Float32Array(moteCount * 3);
+  const moteSeeds = new Float32Array(moteCount);
+  for (let i = 0; i < moteCount; i++) {
+    motePositions[i * 3] = -32 + rand() * 68;
+    motePositions[i * 3 + 1] = 1.2 + rand() * 14;
+    motePositions[i * 3 + 2] = -24 + rand() * 48;
+    moteSeeds[i] = rand() * Math.PI * 2;
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+  const moteMat = new THREE.PointsMaterial({
+    color: 0xffd796,
+    size: 0.38,
+    map: textures.softGlow,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const motes = new THREE.Points(moteGeo, moteMat);
+  envGroup.add(motes);
+
+  // ---------------------------------------------------------------------------
+  // ANIMATION UPDATE
   // ---------------------------------------------------------------------------
   const update = (elapsed: number, castleHpRatio: number) => {
     waterUniforms.uTime.value = elapsed;
 
     for (const b of banners) {
       const phase = (b.userData.phase as number) || 0;
-      b.rotation.y = Math.sin(elapsed * 2.6 + phase) * 0.22;
+      b.rotation.y = Math.sin(elapsed * 2.6 + phase) * 0.24;
       b.rotation.z = Math.cos(elapsed * 1.9 + phase) * 0.05;
     }
 
     for (const f of flameMeshes) {
       const phase = (f.userData.phase as number) || 0;
-      const flick = 0.86 + Math.sin(elapsed * 14 + phase) * 0.16 + Math.cos(elapsed * 23 + phase) * 0.08;
+      const flick =
+        0.86 + Math.sin(elapsed * 14 + phase) * 0.16 + Math.cos(elapsed * 23 + phase) * 0.08;
       f.scale.set(0.92 + (flick - 0.9) * 0.4, flick, 0.92 + (flick - 0.9) * 0.4);
     }
+
+    for (const dl of dynamicLights) {
+      dl.light.intensity =
+        dl.base * (0.9 + Math.sin(elapsed * 11 + dl.phase) * 0.1 + Math.cos(elapsed * 19 + dl.phase) * 0.05);
+    }
+
+    // Gentle upward drift on ambient golden battle embers
+    const mAttr = moteGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < moteCount; i++) {
+      let y = mAttr.getY(i) + 0.014;
+      if (y > 16) y = 1.0;
+      const x = mAttr.getX(i) + Math.sin(elapsed * 0.7 + moteSeeds[i]) * 0.008;
+      mAttr.setXYZ(i, x, y, mAttr.getZ(i));
+    }
+    mAttr.needsUpdate = true;
 
     portalCore.rotation.z = elapsed * 1.3;
     const pPulse = 0.94 + Math.sin(elapsed * 3.5) * 0.08;
     portalCore.scale.setScalar(pPulse);
 
-    // Show battle flames on castle battlements if lives drop below 60%
     castleFireGroup.visible = castleHpRatio < 0.65;
     if (castleFireGroup.visible) {
       const intensity = Math.min(1.3, (0.65 - castleHpRatio) * 2.4 + 0.5);
@@ -1006,7 +1146,7 @@ export function buildBattlefieldEnvironment(
   };
 
   return {
-    plotMeshes,
+    terrainMesh,
     roadColliderMeshes,
     waterUniforms,
     banners,

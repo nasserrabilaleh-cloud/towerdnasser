@@ -9,7 +9,8 @@ export interface EnemyModelRig {
   hpBarGroup: THREE.Group;
   statusRing: THREE.Mesh;
   hitMeshes: THREE.Mesh[];
-  animateWalk: (elapsed: number, speedFactor: number) => void;
+  setHitFlash: (amount: number) => void;
+  animateWalk: (elapsed: number, speedFactor: number, hitRecoil: number) => void;
 }
 
 export function buildEnemyModel(
@@ -468,15 +469,57 @@ export function buildEnemyModel(
   hpBarGroup.add(hpBarFill);
   root.add(hpBarGroup);
 
+  // Cache unique MeshStandardMaterials on this enemy so hit-flash glows bright crimson on impact!
+  const flashMaterials: Array<{
+    mat: THREE.MeshStandardMaterial;
+    baseEmissive: THREE.Color;
+    baseIntensity: number;
+  }> = [];
+  const seenMats = new Set<THREE.Material>();
+  for (const hm of hitMeshes) {
+    const m = hm.material;
+    if (m instanceof THREE.MeshStandardMaterial && !seenMats.has(m)) {
+      seenMats.add(m);
+      flashMaterials.push({
+        mat: m,
+        baseEmissive: m.emissive.clone(),
+        baseIntensity: m.emissiveIntensity,
+      });
+    }
+  }
+  const hitFlashColor = new THREE.Color(0xd91822);
+  let lastFlashAmount = 0;
+
+  const setHitFlash = (amount: number) => {
+    const clamped = Math.max(0, Math.min(1, amount));
+    if (clamped === 0 && lastFlashAmount === 0) return;
+    lastFlashAmount = clamped;
+    for (const entry of flashMaterials) {
+      if (clamped > 0.01) {
+        entry.mat.emissive.copy(entry.baseEmissive).lerp(hitFlashColor, clamped * 0.9);
+        entry.mat.emissiveIntensity = entry.baseIntensity + clamped * 2.1;
+      } else {
+        entry.mat.emissive.copy(entry.baseEmissive);
+        entry.mat.emissiveIntensity = entry.baseIntensity;
+      }
+    }
+  };
+
   const phaseOffset = Math.random() * Math.PI * 2;
-  const animateWalk = (elapsed: number, speedFactor: number) => {
+  const animateWalk = (elapsed: number, speedFactor: number, hitRecoil: number) => {
     const t = elapsed * (5.5 + speedFactor * 2.2) + phaseOffset;
+    // Physical backward stagger tilt & impact shudder when hit!
+    bodyGroup.rotation.x = -hitRecoil * 0.42;
+    bodyGroup.rotation.z = hitRecoil > 0.02 ? Math.sin(elapsed * 55) * hitRecoil * 0.24 : 0;
+
     if (leftWing && rightWing) {
       const flap = Math.sin(elapsed * (type === 'dragon' ? 4.4 : 6.8) + phaseOffset) * 0.58;
       leftWing.rotation.z = flap;
       rightWing.rotation.z = -flap;
       bodyGroup.position.y =
-        (type === 'dragon' ? 3.55 : 2.85) + Math.sin(elapsed * 3.8 + phaseOffset) * 0.22;
+        (type === 'dragon' ? 3.55 : 2.85) +
+        Math.sin(elapsed * 3.8 + phaseOffset) * 0.22 -
+        hitRecoil * 0.25;
     } else if (type === 'witch') {
       bodyGroup.position.y = 0.2 + Math.sin(elapsed * 3.5 + phaseOffset) * 0.14;
     } else if (type === 'ram') {
@@ -488,7 +531,7 @@ export function buildEnemyModel(
         rightLeg.rotation.x = -Math.sin(t) * 0.55;
       }
       if (weaponArm) {
-        weaponArm.rotation.x = Math.sin(t) * 0.3;
+        weaponArm.rotation.x = Math.sin(t) * 0.3 - hitRecoil * 0.55;
       }
     }
   };
@@ -500,6 +543,7 @@ export function buildEnemyModel(
     hpBarGroup,
     statusRing,
     hitMeshes,
+    setHitFlash,
     animateWalk,
   };
 }

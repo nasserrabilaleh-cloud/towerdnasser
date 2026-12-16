@@ -3,7 +3,6 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BattleAudio } from './audio';
 import {
-  BUILD_PLOTS,
   canUpgradePath,
   computeTowerStats,
   ENEMY_DEFINITIONS,
@@ -20,6 +19,8 @@ import {
   AnimatedEnvHandles,
   buildBattlefieldEnvironment,
   distanceToMazeRoad,
+  isValidFreeBuildTerrain,
+  terrainHeightAt,
 } from './environment';
 import { buildEnemyModel, buildTrapModel, EnemyModelRig } from './models/enemies';
 import { buildTowerModel, TowerModelRig } from './models/towers';
@@ -42,11 +43,12 @@ const _vC = new THREE.Vector3();
 const _mouse = new THREE.Vector2();
 
 const STORAGE_BEST_WAVE_KEY = 'bastion_of_iron_best_wave_v1';
+const MIN_TOWER_SPACING = 2.75;
+const MAX_GROUND_DECALS = 75;
 
 interface PlacedTower {
   id: string;
   type: TowerType;
-  plotId: number;
   position: THREE.Vector3;
   tierA: number;
   tierB: number;
@@ -58,6 +60,7 @@ interface PlacedTower {
   cooldown: number;
   recoil: number;
   rig: TowerModelRig;
+  foundationMesh: THREE.Mesh;
   hitProxy: THREE.Mesh;
 }
 
@@ -85,7 +88,7 @@ interface ActiveEnemy {
   progressDist: number;
   position: THREE.Vector3;
   rig: EnemyModelRig;
-  // Status effects
+  // Status effects & visceral hit feedback
   slowAmount: number;
   slowTimer: number;
   stunTimer: number;
@@ -98,6 +101,7 @@ interface ActiveEnemy {
   fireVulnMult: number;
   witchHasteTimer: number;
   hitFlashTimer: number;
+  hitRecoil: number;
   dead: boolean;
 }
 
@@ -121,8 +125,27 @@ interface Particle {
   life: number;
   maxLife: number;
   gravity: number;
+  drag: number;
   scaleStart: number;
   scaleEnd: number;
+  fadeOpacity: boolean;
+}
+
+interface ExplosionFireball {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  startScale: number;
+  endScale: number;
+  startColor: THREE.Color;
+  endColor: THREE.Color;
+}
+
+interface GroundDecal {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  baseOpacity: number;
 }
 
 interface ShockwaveRing {
@@ -147,10 +170,11 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  battle: { pos: [-4, 34, 36], target: [2, 0.5, 0] },
-  citadel: { pos: [12, 17, 25], target: [29, 4.5, 4] },
-  overview: { pos: [0, 52, 16], target: [1, 0, 0] },
-  gate: { pos: [-38, 22, 12], target: [-20, 1.5, -8] },
+  // Framed so the entire stone maze, river drawbridge & Grand Citadel fit cleanly on screen
+  battle: { pos: [-2, 40, 42], target: [2, 0.5, 1] },
+  citadel: { pos: [11, 18, 25], target: [29, 4.8, 4] },
+  overview: { pos: [1, 56, 17], target: [2, 0, 0] },
+  gate: { pos: [-38, 22, 14], target: [-20, 1.5, -8] },
 };
 
 export class BattleEngine {
@@ -172,13 +196,14 @@ export class BattleEngine {
   private trapsGroup = new THREE.Group();
   private enemiesGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
+  private decalsGroup = new THREE.Group();
 
-  // Placement ghost & selection ring
+  // Free placement ghost, footprint disc, range ring & selection ring
   private ghostGroup = new THREE.Group();
+  private placementDisc: THREE.Mesh;
   private rangeCircle: THREE.Mesh;
   private selectionRing: THREE.Mesh;
-  private hoverPlotId: number | null = null;
-  private hoverRoadPoint: THREE.Vector3 | null = null;
+  private foundationMat: THREE.MeshStandardMaterial;
 
   // Game entities
   private towers: PlacedTower[] = [];
@@ -186,6 +211,8 @@ export class BattleEngine {
   private enemies: ActiveEnemy[] = [];
   private projectiles: Projectile[] = [];
   private particles: Particle[] = [];
+  private fireballs: ExplosionFireball[] = [];
+  private groundDecals: GroundDecal[] = [];
   private shockwaves: ShockwaveRing[] = [];
   private beams: TransientBeam[] = [];
   private spawnQueue: ScheduledSpawn[] = [];
@@ -193,7 +220,10 @@ export class BattleEngine {
 
   // Shared FX geometries
   private particleGeo = new THREE.DodecahedronGeometry(0.18, 0);
-  private shockwaveGeo = new THREE.RingGeometry(0.65, 1.0, 24);
+  private smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
+  private fireballGeo = new THREE.IcosahedronGeometry(0.55, 2);
+  private decalGeo = new THREE.PlaneGeometry(1, 1);
+  private shockwaveGeo = new THREE.RingGeometry(0.62, 1.0, 28);
 
   // Core game state
   private phase: GameHUDState['phase'] = 'title';
@@ -268,13 +298,16 @@ export class BattleEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
 
     const canvas = this.renderer.domElement;
     canvas.style.display = 'block';
@@ -285,18 +318,16 @@ export class BattleEngine {
     canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
     canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
-    // 3. Scene, Atmospheric Highland Sky & Horizon Fog
+    // 3. Scene, Painted Golden-Hour Cloud Sky & Atmospheric Fog
     this.scene = new THREE.Scene();
-    const horizonHex = 0x768fa8;
+    const horizonHex = 0x7b93ab;
     this.scene.background = new THREE.Color(horizonHex);
-    this.scene.fog = new THREE.FogExp2(horizonHex, 0.0068);
+    this.scene.fog = new THREE.FogExp2(horizonHex, 0.0062);
 
-    // Procedural Studio Environment Map for rich metallic PBR armor/brass/water reflections
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // Subtle procedural sky dome gradient
     const skyDome = this.createSkyDome();
     this.scene.add(skyDome);
 
@@ -304,61 +335,76 @@ export class BattleEngine {
     const aspect =
       (container.clientWidth || window.innerWidth) /
       Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.5, 260);
-    this.camera.position.set(16, 20, 29);
+    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.5, 280);
+    this.camera.position.set(16, 22, 31);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
     this.controls.maxPolarAngle = Math.PI * 0.44;
-    this.controls.minPolarAngle = 0.28;
+    this.controls.minPolarAngle = 0.25;
     this.controls.minDistance = 12;
-    this.controls.maxDistance = 68;
+    this.controls.maxDistance = 76;
     this.controls.target.set(22, 4, 4);
     this.controls.addEventListener('start', () => {
       this.camTransition.active = false;
     });
 
-    // 5. Three-Point Dramatic Golden-Hour Medieval Lighting Rig
-    const hemi = new THREE.HemisphereLight(0x9ac0e8, 0x3b4931, 0.92);
-    hemi.position.set(0, 60, 0);
+    // 5. Three-Point Dramatic Golden-Hour Lighting Rig
+    const hemi = new THREE.HemisphereLight(0xa4c8ee, 0x3b4a30, 0.96);
+    hemi.position.set(0, 65, 0);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffe1ad, 2.25);
-    sun.position.set(28, 46, 26);
+    const sun = new THREE.DirectionalLight(0xffe0a3, 2.4);
+    sun.position.set(30, 48, 28);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.width = 2048;
     sun.shadow.mapSize.height = 2048;
     sun.shadow.camera.near = 6;
-    sun.shadow.camera.far = 130;
-    sun.shadow.camera.left = -46;
-    sun.shadow.camera.right = 48;
-    sun.shadow.camera.top = 40;
-    sun.shadow.camera.bottom = -40;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.025;
+    sun.shadow.camera.far = 135;
+    sun.shadow.camera.left = -48;
+    sun.shadow.camera.right = 50;
+    sun.shadow.camera.top = 42;
+    sun.shadow.camera.bottom = -42;
+    sun.shadow.bias = -0.00045;
+    sun.shadow.normalBias = 0.024;
     this.scene.add(sun);
 
-    const rim = new THREE.DirectionalLight(0x7ca2d6, 0.65);
-    rim.position.set(-38, 22, -28);
+    const rim = new THREE.DirectionalLight(0x82a9dc, 0.72);
+    rim.position.set(-40, 24, -30);
     this.scene.add(rim);
 
-    // 6. Procedural Textures & AAA 3D World
+    // 6. High-Res Procedural Textures & AAA 3D World
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
     this.env = buildBattlefieldEnvironment(this.scene, this.textures);
 
-    this.scene.add(this.towersGroup, this.trapsGroup, this.enemiesGroup, this.fxGroup);
+    this.foundationMat = new THREE.MeshStandardMaterial({
+      color: 0x87837a,
+      map: this.textures.stoneColor,
+      bumpMap: this.textures.stoneBump,
+      bumpScale: 0.1,
+      roughness: 0.86,
+      metalness: 0.06,
+    });
 
-    // Range indicator ring + selection ring + placement ghost
-    const rangeGeo = new THREE.RingGeometry(0.955, 1.0, 64);
+    this.scene.add(
+      this.decalsGroup,
+      this.towersGroup,
+      this.trapsGroup,
+      this.enemiesGroup,
+      this.fxGroup
+    );
+
+    // Range indicator ring + footprint placement disc + selection ring + ghost
+    const rangeGeo = new THREE.RingGeometry(0.96, 1.0, 64);
     rangeGeo.rotateX(-Math.PI / 2);
     this.rangeCircle = new THREE.Mesh(
       rangeGeo,
       new THREE.MeshBasicMaterial({
         color: 0xe8c170,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.72,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -366,14 +412,29 @@ export class BattleEngine {
     this.rangeCircle.visible = false;
     this.scene.add(this.rangeCircle);
 
-    const selGeo = new THREE.RingGeometry(1.42, 1.66, 24);
+    const discGeo = new THREE.CircleGeometry(1.45, 24);
+    discGeo.rotateX(-Math.PI / 2);
+    this.placementDisc = new THREE.Mesh(
+      discGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x4ee68a,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.placementDisc.visible = false;
+    this.scene.add(this.placementDisc);
+
+    const selGeo = new THREE.RingGeometry(1.45, 1.72, 24);
     selGeo.rotateX(-Math.PI / 2);
     this.selectionRing = new THREE.Mesh(
       selGeo,
       new THREE.MeshBasicMaterial({
         color: 0xffd573,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -384,8 +445,8 @@ export class BattleEngine {
     this.ghostGroup.visible = false;
     this.scene.add(this.ghostGroup);
     this.shockwaveGeo.rotateX(-Math.PI / 2);
+    this.decalGeo.rotateX(-Math.PI / 2);
 
-    // Pre-warm shaders on GPU
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -405,24 +466,45 @@ export class BattleEngine {
 
   private createSkyDome(): THREE.Mesh {
     const canvas = document.createElement('canvas');
-    canvas.width = 16;
+    canvas.width = 512;
     canvas.height = 256;
     const ctx = canvas.getContext('2d')!;
     const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, '#1e3552');
-    grad.addColorStop(0.35, '#466789');
-    grad.addColorStop(0.62, '#7d98b0');
-    grad.addColorStop(0.82, '#c8b39a');
-    grad.addColorStop(1.0, '#768fa8');
+    grad.addColorStop(0.0, '#182c48');
+    grad.addColorStop(0.28, '#38587c');
+    grad.addColorStop(0.56, '#718fa9');
+    grad.addColorStop(0.78, '#d4b48f');
+    grad.addColorStop(1.0, '#7b93ab');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 16, 256);
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle golden-hour sunlit cloud bands across sky dome
+    let s = 31337;
+    const r = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < 42; i++) {
+      const cx = r() * 512;
+      const cy = 62 + r() * 110;
+      const rw = 26 + r() * 68;
+      const rh = 7 + r() * 16;
+      const cg = ctx.createRadialGradient(cx, cy, 2, cx, cy, rw);
+      cg.addColorStop(0, 'rgba(255, 240, 214, 0.28)');
+      cg.addColorStop(0.5, 'rgba(232, 214, 194, 0.14)');
+      cg.addColorStop(1, 'rgba(232, 214, 194, 0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(185, 24, 16),
+    return new THREE.Mesh(
+      new THREE.SphereGeometry(205, 28, 18),
       new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false })
     );
-    return dome;
   }
 
   // =========================================================================
@@ -472,14 +554,11 @@ export class BattleEngine {
       title: waveDef.title,
       subtitle: waveDef.subtitle,
     };
-    this.waveBannerTimer = 4.2;
+    this.waveBannerTimer = 4.0;
 
     const hasDragon = waveDef.groups.some((g) => g.enemy === 'dragon');
-    if (hasDragon) {
-      this.audio.playDragonRoar();
-    } else {
-      this.audio.playWarHorn();
-    }
+    if (hasDragon) this.audio.playDragonRoar();
+    else this.audio.playWarHorn();
     this.pushHudState(true);
   }
 
@@ -517,7 +596,14 @@ export class BattleEngine {
   public setCameraPreset(preset: CameraPreset): void {
     this.cameraPreset = preset;
     const cfg = CAMERA_PRESETS[preset];
-    this.camTransition.targetPos.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
+    // Dynamically adjust zoom slightly on narrow viewports so full map still fits!
+    const aspect = this.camera.aspect || 1.6;
+    const zoomFactor = preset === 'battle' && aspect < 1.55 ? 1.55 / Math.max(0.9, aspect) : 1.0;
+    this.camTransition.targetPos.set(
+      cfg.pos[0],
+      cfg.pos[1] * zoomFactor,
+      cfg.pos[2] * zoomFactor
+    );
     this.camTransition.targetLook.set(cfg.target[0], cfg.target[1], cfg.target[2]);
     this.camTransition.active = true;
     this.pushHudState(true);
@@ -550,8 +636,7 @@ export class BattleEngine {
   public cancelBuildMode(): void {
     this.buildMode = { kind: 'none' };
     this.ghostGroup.visible = false;
-    this.hoverPlotId = null;
-    this.hoverRoadPoint = null;
+    this.placementDisc.visible = false;
     this.updateSelectionVisuals();
     this.pushHudState(true);
   }
@@ -595,7 +680,6 @@ export class BattleEngine {
 
     t.stats = computeTowerStats(t.type, t.tierA, t.tierB);
 
-    // Rebuild 3D model so tower visibly grows taller & more imposing!
     this.towersGroup.remove(t.rig.root);
     this.disposeObject3D(t.rig.root);
 
@@ -604,17 +688,13 @@ export class BattleEngine {
     this.towersGroup.add(newRig.root);
     t.rig = newRig;
 
-    // Golden ascending celebration burst
-    this.spawnBurst(
-      t.position.x,
-      t.position.y + 1.8,
-      t.position.z,
-      0xffd268,
-      18,
-      4.5,
-      0.8
-    );
-    this.spawnShockwave(t.position.x, t.position.y + 0.25, t.position.z, 2.8, 0xffd268, 0.45);
+    // Grow foundation skirt slightly with higher stature!
+    const totalTier = t.tierA + t.tierB;
+    const baseScale = 1 + totalTier * 0.055;
+    t.foundationMesh.scale.set(baseScale, 1, baseScale);
+
+    this.spawnBurst(t.position.x, t.position.y + 1.8, t.position.z, 0xffd268, 20, 4.8, 0.8);
+    this.spawnShockwave(t.position.x, t.position.y + 0.2, t.position.z, 3.0, 0xffd268, 0.48);
     this.audio.playBuildOrUpgrade(true);
     this.updateSelectionVisuals();
     this.pushHudState(true);
@@ -628,17 +708,15 @@ export class BattleEngine {
     this.gold += refund;
 
     this.towersGroup.remove(t.rig.root);
+    this.towersGroup.remove(t.foundationMesh);
     this.towersGroup.remove(t.hitProxy);
     this.disposeObject3D(t.rig.root);
+    t.foundationMesh.geometry.dispose();
     t.hitProxy.geometry.dispose();
     (t.hitProxy.material as THREE.Material).dispose();
     this.towers.splice(idx, 1);
 
-    // Restore plot brass ring visibility
-    const pm = this.env.plotMeshes.get(t.plotId);
-    if (pm) pm.ring.visible = true;
-
-    this.spawnBurst(t.position.x, t.position.y + 1.0, t.position.z, 0xcabca4, 12, 3.0, 0.55);
+    this.spawnBurst(t.position.x, t.position.y + 1.0, t.position.z, 0xcabca4, 14, 3.2, 0.55);
     this.selectedTowerId = null;
     this.audio.playCoin();
     this.updateSelectionVisuals();
@@ -652,8 +730,21 @@ export class BattleEngine {
   }
 
   // =========================================================================
-  // PLACEMENT & INTERACTION
+  // FREE ANYWHERE TOWER & ROAD TRAP PLACEMENT
   // =========================================================================
+  private canPlaceTowerAt(x: number, z: number): { valid: boolean; reason?: string } {
+    if (!isValidFreeBuildTerrain(x, z)) {
+      return { valid: false, reason: 'Cannot build on road, river, or outside battlefield' };
+    }
+    for (const t of this.towers) {
+      const dist = Math.hypot(t.position.x - x, t.position.z - z);
+      if (dist < MIN_TOWER_SPACING) {
+        return { valid: false, reason: 'Too close to another tower' };
+      }
+    }
+    return { valid: true };
+  }
+
   private rebuildPlacementGhost(): void {
     while (this.ghostGroup.children.length > 0) {
       const c = this.ghostGroup.children[0];
@@ -669,7 +760,7 @@ export class BattleEngine {
           m.castShadow = false;
           const cloneMat = (m.material as THREE.Material).clone() as THREE.MeshStandardMaterial;
           cloneMat.transparent = true;
-          cloneMat.opacity = 0.6;
+          cloneMat.opacity = 0.62;
           m.material = cloneMat;
         }
       });
@@ -682,32 +773,20 @@ export class BattleEngine {
           m.castShadow = false;
           const cloneMat = (m.material as THREE.Material).clone() as THREE.MeshStandardMaterial;
           cloneMat.transparent = true;
-          cloneMat.opacity = 0.72;
+          cloneMat.opacity = 0.75;
           m.material = cloneMat;
         }
       });
       this.ghostGroup.add(trapMesh);
     }
     this.ghostGroup.visible = false;
+    this.placementDisc.visible = false;
   }
 
-  private isPlotOccupied(plotId: number): boolean {
-    return this.towers.some((t) => t.plotId === plotId);
-  }
-
-  private getPlotWorldTop(plotId: number): THREE.Vector3 {
-    const pm = this.env.plotMeshes.get(plotId);
-    if (!pm) return new THREE.Vector3();
-    return new THREE.Vector3(
-      pm.group.position.x,
-      pm.group.position.y + 0.36,
-      pm.group.position.z
-    );
-  }
-
-  private tryPlaceTowerOnPlot(plotId: number, type: TowerType): void {
-    if (this.isPlotOccupied(plotId)) {
-      this.showNotice('Plot already occupied');
+  private tryPlaceTowerAt(x: number, z: number, type: TowerType): void {
+    const check = this.canPlaceTowerAt(x, z);
+    if (!check.valid) {
+      this.showNotice(check.reason || 'Invalid build spot');
       return;
     }
     const def = TOWER_DEFINITIONS[type];
@@ -717,14 +796,26 @@ export class BattleEngine {
     }
 
     this.gold -= def.cost;
-    const pos = this.getPlotWorldTop(plotId);
+    const groundY = terrainHeightAt(x, z);
+    const pos = new THREE.Vector3(x, groundY + 0.18, z);
+
+    // Sculpted stone foundation plinth anchored into terrain so towers never float on slopes
+    const foundationMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.26, 1.48, 0.85, 10),
+      this.foundationMat
+    );
+    foundationMesh.position.set(x, groundY - 0.24, z);
+    foundationMesh.castShadow = true;
+    foundationMesh.receiveShadow = true;
+    this.towersGroup.add(foundationMesh);
+
     const rig = buildTowerModel(type, 0, 0, this.textures);
     rig.root.position.copy(pos);
     this.towersGroup.add(rig.root);
 
     const id = `tower_${this.idCounter++}`;
     const hitProxy = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.45, 1.55, 5.2, 8),
+      new THREE.CylinderGeometry(1.38, 1.48, 5.2, 8),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     hitProxy.position.set(pos.x, pos.y + 2.5, pos.z);
@@ -734,7 +825,6 @@ export class BattleEngine {
     const tower: PlacedTower = {
       id,
       type,
-      plotId,
       position: pos,
       tierA: 0,
       tierB: 0,
@@ -746,17 +836,16 @@ export class BattleEngine {
       cooldown: 0.15,
       recoil: 0,
       rig,
+      foundationMesh,
       hitProxy,
     };
     this.towers.push(tower);
 
-    const pm = this.env.plotMeshes.get(plotId);
-    if (pm) pm.ring.visible = false;
-
-    this.spawnBurst(pos.x, pos.y + 0.8, pos.z, 0xd8b46c, 14, 3.2, 0.55);
+    this.spawnBurst(pos.x, pos.y + 0.7, pos.z, 0xd8b46c, 16, 3.4, 0.55);
     this.audio.playBuildOrUpgrade(false);
     this.buildMode = { kind: 'none' };
     this.ghostGroup.visible = false;
+    this.placementDisc.visible = false;
     this.selectedTowerId = id;
     this.updateSelectionVisuals();
     this.pushHudState(true);
@@ -768,7 +857,6 @@ export class BattleEngine {
       this.showNotice(`Need ${def.cost} gold for ${def.name}`);
       return;
     }
-    // Check spacing against existing traps so they don't stack on identical spot
     for (const tr of this.traps) {
       if (tr.position.distanceTo(point) < 1.8) {
         this.showNotice('Too close to an existing trap');
@@ -792,10 +880,10 @@ export class BattleEngine {
 
     this.spawnBurst(point.x, point.y + 0.4, point.z, 0x9aa4b2, 10, 2.5, 0.45);
     this.audio.playBuildOrUpgrade(false);
-    // Keep trap build mode active if player still has enough gold to lay multiple quickly!
     if (this.gold < def.cost) {
       this.buildMode = { kind: 'none' };
       this.ghostGroup.visible = false;
+      this.placementDisc.visible = false;
       this.rangeCircle.visible = false;
     }
     this.pushHudState(true);
@@ -805,12 +893,12 @@ export class BattleEngine {
     const sel = this.towers.find((t) => t.id === this.selectedTowerId);
     if (sel && this.buildMode.kind === 'none') {
       this.rangeCircle.visible = true;
-      this.rangeCircle.position.set(sel.position.x, sel.position.y + 0.08, sel.position.z);
+      this.rangeCircle.position.set(sel.position.x, sel.position.y + 0.14, sel.position.z);
       this.rangeCircle.scale.setScalar(sel.stats.range);
       (this.rangeCircle.material as THREE.MeshBasicMaterial).color.setHex(0xe8c170);
 
       this.selectionRing.visible = true;
-      this.selectionRing.position.set(sel.position.x, sel.position.y + 0.1, sel.position.z);
+      this.selectionRing.position.set(sel.position.x, sel.position.y + 0.16, sel.position.z);
     } else if (this.buildMode.kind === 'none') {
       this.rangeCircle.visible = false;
       this.selectionRing.visible = false;
@@ -842,47 +930,49 @@ export class BattleEngine {
   private handlePointerMove = (e: PointerEvent) => {
     if (this.phase !== 'playing') return;
     const now = performance.now();
-    if (now - this.lastRaycastMs < 35) return;
+    if (now - this.lastRaycastMs < 28) return;
     this.lastRaycastMs = now;
 
     this.updateMouseFromEvent(e);
     this.raycaster.setFromCamera(_mouse, this.camera);
 
     if (this.buildMode.kind === 'tower') {
-      const pads: THREE.Object3D[] = [];
-      this.env.plotMeshes.forEach((v, id) => {
-        if (!this.isPlotOccupied(id)) pads.push(v.pad);
-      });
-      const hits = this.raycaster.intersectObjects(pads, false);
+      const hits = this.raycaster.intersectObject(this.env.terrainMesh, false);
       if (hits.length > 0) {
-        const plotId = hits[0].object.userData.plotId as number;
-        this.hoverPlotId = plotId;
-        const pos = this.getPlotWorldTop(plotId);
-        this.ghostGroup.position.copy(pos);
+        const pt = hits[0].point;
+        const groundY = terrainHeightAt(pt.x, pt.z);
+        const check = this.canPlaceTowerAt(pt.x, pt.z);
+        const def = TOWER_DEFINITIONS[this.buildMode.type];
+        const ok = check.valid && this.gold >= def.cost;
+
+        this.ghostGroup.position.set(pt.x, groundY + 0.18, pt.z);
         this.ghostGroup.visible = true;
 
-        const def = TOWER_DEFINITIONS[this.buildMode.type];
-        const canAfford = this.gold >= def.cost;
+        this.placementDisc.position.set(pt.x, groundY + 0.14, pt.z);
+        this.placementDisc.visible = true;
+        (this.placementDisc.material as THREE.MeshBasicMaterial).color.setHex(
+          ok ? 0x4ee68a : 0xe84848
+        );
+
         this.rangeCircle.visible = true;
-        this.rangeCircle.position.set(pos.x, pos.y + 0.08, pos.z);
+        this.rangeCircle.position.set(pt.x, groundY + 0.16, pt.z);
         this.rangeCircle.scale.setScalar(def.baseStats.range);
         (this.rangeCircle.material as THREE.MeshBasicMaterial).color.setHex(
-          canAfford ? 0x62d98e : 0xe05252
+          ok ? 0x62e698 : 0xe84848
         );
-        this.renderer.domElement.style.cursor = 'pointer';
-      } else {
-        this.hoverPlotId = null;
-        this.ghostGroup.visible = false;
-        this.rangeCircle.visible = false;
-        this.renderer.domElement.style.cursor = 'crosshair';
+
+        this.renderer.domElement.style.cursor = ok ? 'pointer' : 'not-allowed';
+        return;
       }
+      this.ghostGroup.visible = false;
+      this.placementDisc.visible = false;
+      this.rangeCircle.visible = false;
+      this.renderer.domElement.style.cursor = 'crosshair';
     } else if (this.buildMode.kind === 'trap') {
       const hits = this.raycaster.intersectObjects(this.env.roadColliderMeshes, false);
       if (hits.length > 0) {
         const pt = hits[0].point;
-        // Avoid placing directly inside spawn gate or castle gate
         if (pt.x > -26.5 && pt.x < 22.8 && distanceToMazeRoad(pt.x, pt.z) < 1.35) {
-          this.hoverRoadPoint = pt.clone();
           this.ghostGroup.position.set(pt.x, pt.y, pt.z);
           this.ghostGroup.visible = true;
 
@@ -892,18 +982,17 @@ export class BattleEngine {
           this.rangeCircle.position.set(pt.x, pt.y + 0.14, pt.z);
           this.rangeCircle.scale.setScalar(def.radius);
           (this.rangeCircle.material as THREE.MeshBasicMaterial).color.setHex(
-            canAfford ? 0x67d4e8 : 0xe05252
+            canAfford ? 0x67d4e8 : 0xe84848
           );
           this.renderer.domElement.style.cursor = 'pointer';
           return;
         }
       }
-      this.hoverRoadPoint = null;
       this.ghostGroup.visible = false;
+      this.placementDisc.visible = false;
       this.rangeCircle.visible = false;
       this.renderer.domElement.style.cursor = 'crosshair';
     } else {
-      // Hover cursor check for placed towers
       const proxies = this.towers.map((t) => t.hitProxy);
       const hits = this.raycaster.intersectObjects(proxies, false);
       this.renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
@@ -916,20 +1005,16 @@ export class BattleEngine {
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
     );
-    if (dist > 7) return; // User was orbiting camera
+    if (dist > 7) return;
 
     this.updateMouseFromEvent(e);
     this.raycaster.setFromCamera(_mouse, this.camera);
 
     if (this.buildMode.kind === 'tower') {
-      const pads: THREE.Object3D[] = [];
-      this.env.plotMeshes.forEach((v, id) => {
-        if (!this.isPlotOccupied(id)) pads.push(v.pad);
-      });
-      const hits = this.raycaster.intersectObjects(pads, false);
+      const hits = this.raycaster.intersectObject(this.env.terrainMesh, false);
       if (hits.length > 0) {
-        const plotId = hits[0].object.userData.plotId as number;
-        this.tryPlaceTowerOnPlot(plotId, this.buildMode.type);
+        const pt = hits[0].point;
+        this.tryPlaceTowerAt(pt.x, pt.z, this.buildMode.type);
       } else {
         this.cancelBuildMode();
       }
@@ -949,7 +1034,6 @@ export class BattleEngine {
       return;
     }
 
-    // Select placed tower
     const proxies = this.towers.map((t) => t.hitProxy);
     const towerHits = this.raycaster.intersectObjects(proxies, false);
     if (towerHits.length > 0) {
@@ -957,12 +1041,10 @@ export class BattleEngine {
       this.selectedTowerId = towerId;
       this.updateSelectionVisuals();
       this.pushHudState(true);
-    } else {
-      if (this.selectedTowerId) {
-        this.selectedTowerId = null;
-        this.updateSelectionVisuals();
-        this.pushHudState(true);
-      }
+    } else if (this.selectedTowerId) {
+      this.selectedTowerId = null;
+      this.updateSelectionVisuals();
+      this.pushHudState(true);
     }
   };
 
@@ -995,11 +1077,10 @@ export class BattleEngine {
   };
 
   // =========================================================================
-  // COMBAT SIMULATION LOOP
+  // COMBAT SIMULATION WITH BLOOD, HIT RECOIL & EXPLOSIONS
   // =========================================================================
   private spawnEnemy(type: EnemyType): void {
     const def = ENEMY_DEFINITIONS[type];
-    // Subtle late-wave HP scaling for epic challenge across 15 waves
     const waveScale = 1 + Math.max(0, this.wave - 1) * 0.065;
     const maxHp = Math.round(def.maxHp * waveScale);
 
@@ -1037,6 +1118,7 @@ export class BattleEngine {
       fireVulnMult: 1.0,
       witchHasteTimer: 0,
       hitFlashTimer: 0,
+      hitRecoil: 0,
       dead: false,
     });
   }
@@ -1051,6 +1133,7 @@ export class BattleEngine {
       critChance?: number;
       critMult?: number;
       executeBelowPct?: number;
+      suppressBlood?: boolean;
     }
   ): void {
     if (enemy.dead) return;
@@ -1065,12 +1148,40 @@ export class BattleEngine {
     if (opts?.isFire && enemy.fireVulnTimer > 0) {
       dmg *= enemy.fireVulnMult;
     }
+    let wasCrit = false;
     if (opts?.critChance && Math.random() < opts.critChance) {
       dmg *= opts.critMult || 1.8;
+      wasCrit = true;
     }
 
     enemy.hp -= dmg;
-    enemy.hitFlashTimer = 0.09;
+    enemy.hitFlashTimer = 0.14;
+    enemy.hitRecoil = Math.min(1.0, enemy.hitRecoil + (wasCrit ? 0.95 : 0.7));
+
+    // Visceral crimson blood spray & cobblestone splatter when struck!
+    if (!opts?.suppressBlood && enemy.type !== 'ram') {
+      const hitY = enemy.position.y + (enemy.flying ? 3.1 : 1.05);
+      this.spawnBloodSplash(enemy.position.x, hitY, enemy.position.z, wasCrit ? 11 : 7, 1.0);
+      if (!enemy.flying && Math.random() < (wasCrit ? 0.85 : 0.45)) {
+        this.spawnGroundDecal(
+          enemy.position.x + (Math.random() - 0.5) * 0.65,
+          enemy.position.z + (Math.random() - 0.5) * 0.65,
+          'blood',
+          0.95 + Math.random() * 0.65
+        );
+      }
+    } else if (enemy.type === 'ram') {
+      // Wood/iron sparks off armored siege ram
+      this.spawnBurst(
+        enemy.position.x,
+        enemy.position.y + 1.0,
+        enemy.position.z,
+        0xffaa44,
+        6,
+        3.5,
+        0.35
+      );
+    }
 
     if (sourceTower) {
       sourceTower.damageDealt += Math.round(dmg);
@@ -1079,7 +1190,6 @@ export class BattleEngine {
       }
     }
 
-    // Execute threshold check (non-boss or low HP boss)
     if (
       opts?.executeBelowPct &&
       enemy.hp > 0 &&
@@ -1101,25 +1211,28 @@ export class BattleEngine {
     this.totalKills += 1;
     if (killer) killer.kills += 1;
 
-    const burstColor =
-      enemy.type === 'dragon'
-        ? 0xff5a1f
-        : enemy.type === 'witch'
-        ? 0xb54cff
-        : 0xd9483b;
-    this.spawnBurst(
-      enemy.position.x,
-      enemy.position.y + (enemy.flying ? 3.0 : 1.0),
-      enemy.position.z,
-      burstColor,
-      enemy.type === 'dragon' ? 32 : 11,
-      enemy.type === 'dragon' ? 7.5 : 3.6,
-      enemy.type === 'dragon' ? 1.1 : 0.55
-    );
+    const hitY = enemy.position.y + (enemy.flying ? 3.1 : 1.0);
+
     if (enemy.type === 'dragon') {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.75);
-      this.audio.playExplosion(1.4);
+      this.spawnExplosion(enemy.position.x, hitY, enemy.position.z, 3.8, 0xff5518, 0x221818, true);
+      this.spawnBloodSplash(enemy.position.x, hitY, enemy.position.z, 26, 1.8);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.8);
+      this.audio.playExplosion(1.5);
+    } else if (enemy.type === 'ram') {
+      this.spawnExplosion(enemy.position.x, hitY, enemy.position.z, 2.4, 0xff8026, 0x2e2a28, true);
+      this.audio.playExplosion(1.1);
     } else {
+      // Dramatic crimson death blood spray + lasting blood pool on the cobblestones!
+      this.spawnBloodSplash(enemy.position.x, hitY, enemy.position.z, 16, 1.3);
+      this.spawnBurst(enemy.position.x, hitY, enemy.position.z, 0xd4a24c, 4, 3.2, 0.4);
+      if (!enemy.flying) {
+        this.spawnGroundDecal(
+          enemy.position.x,
+          enemy.position.z,
+          'blood',
+          1.45 + Math.random() * 0.75
+        );
+      }
       this.audio.playCoin();
     }
 
@@ -1190,7 +1303,6 @@ export class BattleEngine {
     const primary = targets[0];
     if (!primary) return;
 
-    // Rotate turret smoothly toward primary target
     const angle = Math.atan2(
       primary.position.x - tower.position.x,
       primary.position.z - tower.position.z
@@ -1200,7 +1312,7 @@ export class BattleEngine {
 
     const muzzlePos = tower.position.clone().add(tower.rig.muzzleOffset);
 
-    // 1. ARCANE SPIRE — Instant branching chain lightning / cataclysm beam!
+    // 1. ARCANE SPIRE — Branching lightning + explosive plasma detonation at impact!
     if (tower.type === 'arcane') {
       const isCataclysm = tower.tierB > tower.tierA && tower.tierB >= 2;
       const beamColor = isCataclysm ? 0xf24b88 : 0x5cb3ff;
@@ -1218,6 +1330,17 @@ export class BattleEngine {
             .clone()
             .add(_vA.set(0, current.flying ? 3.2 : 1.1, 0));
           this.spawnLightningArc(prevPos, curHitPos, beamColor);
+
+          // Explosive plasma burst at strike point
+          this.spawnExplosion(
+            curHitPos.x,
+            curHitPos.y,
+            curHitPos.z,
+            j === 0 ? 1.55 : 0.95,
+            beamColor,
+            0x242838,
+            j === 0 && !current.flying
+          );
 
           const falloff = Math.pow(0.84, j);
           this.damageEnemy(current, tower.stats.damage * falloff, tower, {
@@ -1241,7 +1364,6 @@ export class BattleEngine {
           }
 
           prevPos = curHitPos;
-          // Find nearest unhit enemy within 6.2m
           let nextBest: ActiveEnemy | null = null;
           let bestDistSq = 6.2 * 6.2;
           for (const cand of this.enemies) {
@@ -1258,14 +1380,15 @@ export class BattleEngine {
       return;
     }
 
-    // 2. KNIGHT'S BASTION — Radiant Heavenly Sky-Beam & Golden Cleave Shockwave!
+    // 2. KNIGHT'S BASTION — Radiant Heavenly Sky-Beam & Explosive Solar Detonation!
     if (tower.type === 'bastion') {
       const isSolar = tower.tierA >= tower.tierB;
-      const beamColor = isSolar ? 0xffd568 : 0xe05248;
+      const beamColor = isSolar ? 0xffc84a : 0xff5a36;
       this.audio.playHolySmite();
+      this.audio.playExplosion(0.65);
 
       for (const tgt of targets) {
-        const impactPos = tgt.position.clone().add(_vA.set(0, tgt.flying ? 3.0 : 0.35, 0));
+        const impactPos = tgt.position.clone().add(_vA.set(0, tgt.flying ? 3.0 : 0.4, 0));
         this.spawnHolyPillar(impactPos, beamColor);
         this.applySplashDamage(
           impactPos,
@@ -1279,7 +1402,7 @@ export class BattleEngine {
       return;
     }
 
-    // 3. PROJECTILE TOWERS (Watchtower Archer, Siege Trebuchet, Frost Alchemist)
+    // 3. PROJECTILE TOWERS (Watchtower, Siege Trebuchet, Frost Alchemist)
     for (const tgt of targets) {
       const targetPos = tgt.position
         .clone()
@@ -1290,16 +1413,21 @@ export class BattleEngine {
       let mesh: THREE.Object3D;
       let arcH = 1.0;
       let kind: Projectile['kind'] = 'arrow';
-      let fireColor = 0xffc15e;
+      let fireColor = 0xffa638;
 
       if (tower.type === 'archer') {
         kind = 'arrow';
         arcH = Math.min(2.2, dist * 0.12);
         const isFlaming = tower.stats.burnDps > 0;
         const heavy = tower.tierA >= 3;
-        fireColor = isFlaming ? 0xff7b29 : 0xe8d094;
+        fireColor = isFlaming ? 0xff6b1f : 0xffbe55;
         const shaft = new THREE.Mesh(
-          new THREE.CylinderGeometry(heavy ? 0.065 : 0.04, heavy ? 0.065 : 0.04, heavy ? 1.25 : 0.85, 5),
+          new THREE.CylinderGeometry(
+            heavy ? 0.068 : 0.042,
+            heavy ? 0.068 : 0.042,
+            heavy ? 1.3 : 0.88,
+            5
+          ),
           new THREE.MeshBasicMaterial({ color: fireColor })
         );
         shaft.rotation.x = Math.PI * 0.5;
@@ -1307,26 +1435,25 @@ export class BattleEngine {
         this.audio.playBowShot(heavy);
       } else if (tower.type === 'trebuchet') {
         kind = 'boulder';
-        arcH = Math.max(4.5, dist * 0.38);
-        const isFiery = tower.stats.burnDps > 0 || tower.tierB >= 3;
-        fireColor = isFiery ? 0xff6a1f : 0x8e867c;
+        arcH = Math.max(4.6, dist * 0.38);
+        const isFiery = tower.stats.burnDps > 0 || tower.tierB >= 2;
+        fireColor = isFiery ? 0xff5a14 : 0xff7b29;
         mesh = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(tower.tierA >= 3 ? 0.44 : 0.34, 0),
+          new THREE.DodecahedronGeometry(tower.tierA >= 3 ? 0.46 : 0.36, 0),
           new THREE.MeshStandardMaterial({
-            color: fireColor,
-            emissive: isFiery ? 0xff4500 : 0x000000,
-            emissiveIntensity: isFiery ? 1.8 : 0,
-            roughness: 0.6,
+            color: 0xff621a,
+            emissive: 0xff4500,
+            emissiveIntensity: 1.9,
+            roughness: 0.45,
           })
         );
       } else {
-        // Alchemist frost/venom flask
         kind = 'flask';
         arcH = Math.max(2.4, dist * 0.22);
         const isPlague = tower.tierB > tower.tierA;
         fireColor = isPlague ? 0x52eb74 : 0x67e4ff;
         mesh = new THREE.Mesh(
-          new THREE.SphereGeometry(0.24, 8, 8),
+          new THREE.SphereGeometry(0.25, 8, 8),
           new THREE.MeshBasicMaterial({ color: fireColor })
         );
       }
@@ -1376,12 +1503,24 @@ export class BattleEngine {
       }
     }
 
-    this.spawnShockwave(center.x, 0.24, center.z, radius, vfxColor, 0.42);
-    this.spawnBurst(center.x, Math.max(0.6, center.y), center.z, vfxColor, 14, 4.8, 0.55);
+    const smokeColor =
+      sourceTower.type === 'alchemist'
+        ? sourceTower.tierB > sourceTower.tierA
+          ? 0x2c6e38
+          : 0x5ca4b8
+        : 0x262322;
+    this.spawnExplosion(
+      center.x,
+      Math.max(0.55, center.y),
+      center.z,
+      Math.max(1.8, radius * 0.82),
+      vfxColor,
+      smokeColor,
+      sourceTower.type !== 'alchemist' && center.y < 2.2
+    );
   }
 
   private updateSimulation(dt: number): void {
-    // Wave banner timer
     if (this.waveBannerTimer > 0) {
       this.waveBannerTimer -= dt;
       if (this.waveBannerTimer <= 0) {
@@ -1402,7 +1541,7 @@ export class BattleEngine {
 
     const simDt = dt * this.gameSpeed;
 
-    // 1. Auto-Start Countdown (ONLY active when autoStartWave checkbox is ticked!)
+    // 1. Auto-Start Countdown (ONLY active when Auto-Start checkbox is ticked!)
     if (
       this.autoStartWave &&
       !this.waveActive &&
@@ -1410,7 +1549,7 @@ export class BattleEngine {
       this.wave < TOTAL_WAVES &&
       this.autoStartCountdown !== null
     ) {
-      this.autoStartCountdown -= dt; // Countdown in real seconds
+      this.autoStartCountdown -= dt;
       this.hudDirty = true;
       if (this.autoStartCountdown <= 0) {
         this.startNextWave();
@@ -1429,7 +1568,7 @@ export class BattleEngine {
       }
     }
 
-    // 3. Update Enemies, Status Effects, Witch Haste Aura & Road Traps
+    // 3. Update Enemies, Status Effects, Hit Flash, Recoil & Road Traps
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (e.dead) {
@@ -1437,7 +1576,6 @@ export class BattleEngine {
         continue;
       }
 
-      // Status timers & DoTs
       if (e.slowTimer > 0) {
         e.slowTimer -= simDt;
         if (e.slowTimer <= 0) e.slowAmount = 0;
@@ -1472,7 +1610,6 @@ export class BattleEngine {
         }
       }
 
-      // Witch haste aura buffs nearby ground allies
       if (e.witchAura) {
         for (const ally of this.enemies) {
           if (ally === e || ally.dead) continue;
@@ -1482,7 +1619,7 @@ export class BattleEngine {
         }
       }
 
-      // Road traps affect ground enemies!
+      // Road traps affect ground enemies
       if (!e.flying) {
         for (let ti = this.traps.length - 1; ti >= 0; ti--) {
           const tr = this.traps[ti];
@@ -1499,6 +1636,15 @@ export class BattleEngine {
               if (trDef.freezeDuration) {
                 e.stunTimer = Math.max(e.stunTimer, trDef.freezeDuration);
                 this.audio.playFrostSplash();
+                this.spawnExplosion(
+                  tr.position.x,
+                  tr.position.y + 0.45,
+                  tr.position.z,
+                  1.5,
+                  0x6be8ff,
+                  0x4c8ca8,
+                  false
+                );
               }
               if (trDef.fireVulnMult) {
                 e.fireVulnMult = Math.max(e.fireVulnMult, trDef.fireVulnMult);
@@ -1510,15 +1656,6 @@ export class BattleEngine {
               if (trDef.damage > 0) {
                 this.damageEnemy(e, trDef.damage, null);
               }
-              this.spawnBurst(
-                tr.position.x,
-                tr.position.y + 0.35,
-                tr.position.z,
-                tr.type === 'frost_snare' ? 0x6be8ff : tr.type === 'tar' ? 0x3b2a1c : 0xb5bcc7,
-                6,
-                2.2,
-                0.35
-              );
 
               if (tr.chargesLeft <= 0) {
                 this.trapsGroup.remove(tr.mesh);
@@ -1536,7 +1673,6 @@ export class BattleEngine {
         }
       }
 
-      // Movement along the 3D stone labyrinth waypoints
       const hasteMult = e.witchHasteTimer > 0 ? 1.25 : 1.0;
       const slowMult = e.stunTimer > 0 ? 0 : Math.max(0.22, 1 - e.slowAmount);
       const speed = e.baseSpeed * hasteMult * slowMult;
@@ -1558,18 +1694,15 @@ export class BattleEngine {
           e.position.x += dx * inv * step;
           e.position.z += dz * inv * step;
           e.progressDist += step;
-          // Face marching direction smoothly
-          const targetYaw = Math.atan2(dx, dz);
-          e.rig.bodyGroup.rotation.y = targetYaw;
+          e.rig.bodyGroup.rotation.y = Math.atan2(dx, dz);
         }
       }
 
-      // Reached the Grand Citadel Gate!
       if (e.waypointIndex >= MAZE_WAYPOINTS.length) {
         this.lives = Math.max(0, this.lives - e.livesCost);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.65);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.72);
         this.audio.playCastleHit();
-        this.spawnBurst(25.2, 2.2, 4.0, 0xff4c24, 18, 5.2, 0.7);
+        this.spawnExplosion(25.2, 2.2, 4.0, 2.6, 0xff4c24, 0x241d1c, false);
         this.enemiesGroup.remove(e.rig.root);
         this.disposeObject3D(e.rig.root);
         this.enemies.splice(i, 1);
@@ -1584,16 +1717,23 @@ export class BattleEngine {
         continue;
       }
 
-      // Update Enemy visual transform, HP bar billboard, status ring & walk cycle
+      // Apply visceral hit-flash & stagger recoil decay
+      if (e.hitFlashTimer > 0) {
+        e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
+        e.rig.setHitFlash(e.hitFlashTimer / 0.14);
+      } else {
+        e.rig.setHitFlash(0);
+      }
+      e.hitRecoil = Math.max(0, e.hitRecoil - dt * 5.2);
+
       e.rig.root.position.set(e.position.x, e.position.y, e.position.z);
-      e.rig.animateWalk(this.elapsedTime, speed);
+      e.rig.animateWalk(this.elapsedTime, speed, e.hitRecoil);
 
       const hpRatio = Math.max(0.001, e.hp / e.maxHp);
       e.rig.hpBarFill.scale.x = hpRatio;
       e.rig.hpBarGroup.quaternion.copy(this.camera.quaternion);
       e.rig.hpBarGroup.visible = hpRatio < 0.999 || e.type === 'dragon';
 
-      // Status aura ring color
       const ringMat = e.rig.statusRing.material as THREE.MeshBasicMaterial;
       if (e.stunTimer > 0) {
         ringMat.color.setHex(0x88f2ff);
@@ -1613,19 +1753,13 @@ export class BattleEngine {
       } else {
         ringMat.opacity = 0;
       }
-
-      // Brief hit flash
-      if (e.hitFlashTimer > 0) {
-        e.hitFlashTimer -= dt;
-      }
     }
 
-    // 4. Update Towers (compute Paladin haste aura + fire at targets)
+    // 4. Update Towers
     for (const tower of this.towers) {
       tower.recoil = Math.max(0, tower.recoil - dt * 3.8);
       tower.rig.animateParts(this.elapsedTime, tower.recoil);
 
-      // Compute nearby Bastion aura speed boost
       let auraBonus = 0;
       for (const other of this.towers) {
         if (other.stats.auraBuffRate > 0) {
@@ -1646,7 +1780,7 @@ export class BattleEngine {
       }
     }
 
-    // 5. Update Projectiles
+    // 5. Update Projectiles & Trigger Dramatic Battle Explosions on Impact!
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.elapsed += simDt;
@@ -1679,13 +1813,14 @@ export class BattleEngine {
       if (t >= 1) {
         if (p.stats.splashRadius > 0) {
           if (p.kind === 'boulder') {
-            this.audio.playExplosion(p.sourceTower.tierA >= 3 ? 1.25 : 0.9);
+            this.audio.playExplosion(p.sourceTower.tierA >= 3 ? 1.3 : 1.0);
             this.shakeIntensity = Math.max(
               this.shakeIntensity,
-              p.sourceTower.tierA >= 3 ? 0.25 : 0.12
+              p.sourceTower.tierA >= 3 ? 0.34 : 0.18
             );
           } else if (p.kind === 'flask') {
             this.audio.playFrostSplash();
+            this.audio.playExplosion(0.5);
           }
           this.applySplashDamage(
             p.targetPos,
@@ -1693,7 +1828,7 @@ export class BattleEngine {
             p.stats.damage,
             p.sourceTower,
             p.fireColor,
-            p.stats.burnDps > 0
+            p.stats.burnDps > 0 || p.kind === 'boulder'
           );
         } else if (p.targetEnemy && !p.targetEnemy.dead) {
           this.damageEnemy(p.targetEnemy, p.stats.damage, p.sourceTower, {
@@ -1704,7 +1839,19 @@ export class BattleEngine {
             executeBelowPct: p.stats.executeBelowPct,
           });
           this.applyTowerStatusEffects(p.targetEnemy, p.stats);
-          this.spawnBurst(p.targetPos.x, p.targetPos.y, p.targetPos.z, p.fireColor, 5, 2.4, 0.3);
+
+          // Punchy fiery impact mini-explosion on arrows & heavy ballista bolts!
+          const isHeavyBolt = p.sourceTower.tierA >= 2 || p.stats.burnDps > 0;
+          this.spawnExplosion(
+            p.targetPos.x,
+            p.targetPos.y,
+            p.targetPos.z,
+            isHeavyBolt ? 1.35 : 0.72,
+            isHeavyBolt ? 0xff6b1f : 0xffb84d,
+            0x2e2824,
+            false
+          );
+          if (isHeavyBolt) this.audio.playExplosion(0.55);
         }
 
         this.fxGroup.remove(p.mesh);
@@ -1743,8 +1890,174 @@ export class BattleEngine {
   }
 
   // =========================================================================
-  // COMBAT VFX HELPERS
+  // MULTI-LAYERED EXPLOSIONS, BLOOD SPLATTERS & DECALS
   // =========================================================================
+  private spawnExplosion(
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+    blastColorHex: number,
+    smokeColorHex: number,
+    leaveScorch: boolean
+  ): void {
+    // 1. Bright expanding fireball core (white-yellow -> fiery blast color)
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    const coreMesh = new THREE.Mesh(this.fireballGeo, coreMat);
+    coreMesh.position.set(x, y, z);
+    coreMesh.scale.setScalar(0.25 * scale);
+    this.fxGroup.add(coreMesh);
+    this.fireballs.push({
+      mesh: coreMesh,
+      life: 0.28,
+      maxLife: 0.28,
+      startScale: 0.25 * scale,
+      endScale: 1.55 * scale,
+      startColor: new THREE.Color(0xfff5cc),
+      endColor: new THREE.Color(blastColorHex),
+    });
+
+    // 2. Outer fiery shock sphere
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: blastColorHex,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const outerMesh = new THREE.Mesh(this.fireballGeo, outerMat);
+    outerMesh.position.set(x, y + 0.15, z);
+    outerMesh.scale.setScalar(0.35 * scale);
+    this.fxGroup.add(outerMesh);
+    this.fireballs.push({
+      mesh: outerMesh,
+      life: 0.42,
+      maxLife: 0.42,
+      startScale: 0.35 * scale,
+      endScale: 2.15 * scale,
+      startColor: new THREE.Color(blastColorHex),
+      endColor: new THREE.Color(0x4a1208),
+    });
+
+    // 3. Expanding ground blast shockwave ring
+    this.spawnShockwave(x, Math.max(0.22, y * 0.2), z, 1.8 * scale, blastColorHex, 0.38);
+
+    // 4. Billowing dark rising battle smoke puffs
+    const smokeCount = this.isSoftwareGl ? Math.max(2, Math.round(scale * 1.5)) : Math.min(8, Math.max(3, Math.round(scale * 2.5)));
+    for (let i = 0; i < smokeCount; i++) {
+      const sMat = new THREE.MeshBasicMaterial({
+        color: smokeColorHex,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      });
+      const sm = new THREE.Mesh(this.smokeGeo, sMat);
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 0.45 * scale;
+      sm.position.set(x + Math.cos(a) * r, y + Math.random() * 0.35, z + Math.sin(a) * r);
+      this.fxGroup.add(sm);
+      this.particles.push({
+        mesh: sm,
+        vel: new THREE.Vector3(
+          Math.cos(a) * (0.8 + Math.random() * 1.4) * scale,
+          1.6 + Math.random() * 2.2,
+          Math.sin(a) * (0.8 + Math.random() * 1.4) * scale
+        ),
+        life: 0.75 + Math.random() * 0.45,
+        maxLife: 1.0,
+        gravity: -1.2, // buoyant rising smoke!
+        drag: 2.2,
+        scaleStart: 0.4 * scale,
+        scaleEnd: 1.55 * scale,
+        fadeOpacity: true,
+      });
+    }
+
+    // 5. Incandescent flying sparks & fiery shrapnel chunks
+    const sparkCount = this.isSoftwareGl ? Math.min(8, Math.round(scale * 4)) : Math.min(18, Math.round(scale * 7));
+    this.spawnBurst(x, y, z, blastColorHex, sparkCount, 4.5 + scale * 1.4, 0.52);
+    this.spawnBurst(x, y + 0.15, z, 0xffe48a, Math.ceil(sparkCount * 0.5), 5.6 + scale, 0.35);
+
+    // 6. Scorch crater decal on cobblestones
+    if (leaveScorch) {
+      this.spawnGroundDecal(x, z, 'scorch', 1.2 + scale * 0.7);
+    }
+  }
+
+  private spawnBloodSplash(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    intensity: number
+  ): void {
+    const cap = this.isSoftwareGl ? Math.min(count, 7) : count;
+    for (let i = 0; i < cap; i++) {
+      const dark = i % 3 === 0;
+      const mat = new THREE.MeshBasicMaterial({
+        color: dark ? 0x6e060c : 0xb80d18,
+      });
+      const m = new THREE.Mesh(this.particleGeo, mat);
+      m.position.set(x, y, z);
+      const a = Math.random() * Math.PI * 2;
+      const spd = (1.8 + Math.random() * 3.8) * intensity;
+      this.fxGroup.add(m);
+      this.particles.push({
+        mesh: m,
+        vel: new THREE.Vector3(
+          Math.cos(a) * spd,
+          1.4 + Math.random() * 3.2 * intensity,
+          Math.sin(a) * spd
+        ),
+        life: 0.38 + Math.random() * 0.25,
+        maxLife: 0.62,
+        gravity: 14.5,
+        drag: 0.6,
+        scaleStart: (0.45 + Math.random() * 0.55) * intensity,
+        scaleEnd: 0.12,
+        fadeOpacity: false,
+      });
+    }
+  }
+
+  private spawnGroundDecal(
+    x: number,
+    z: number,
+    kind: 'blood' | 'scorch',
+    size: number
+  ): void {
+    while (this.groundDecals.length >= MAX_GROUND_DECALS) {
+      const oldest = this.groundDecals.shift()!;
+      this.decalsGroup.remove(oldest.mesh);
+      (oldest.mesh.material as THREE.Material).dispose();
+    }
+
+    const baseOpacity = kind === 'blood' ? 0.88 : 0.72;
+    const mat = new THREE.MeshBasicMaterial({
+      map: kind === 'blood' ? this.textures.bloodSplatter : this.textures.scorchMark,
+      transparent: true,
+      opacity: baseOpacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const m = new THREE.Mesh(this.decalGeo, mat);
+    const isRoad = distanceToMazeRoad(x, z) < 1.5;
+    const y = isRoad ? 0.18 + Math.random() * 0.015 : terrainHeightAt(x, z) + 0.08;
+    m.position.set(x, y, z);
+    m.rotation.y = Math.random() * Math.PI * 2;
+    m.scale.setScalar(size);
+    this.decalsGroup.add(m);
+
+    const dur = kind === 'blood' ? 28 : 16;
+    this.groundDecals.push({ mesh: m, life: dur, maxLife: dur, baseOpacity });
+  }
+
   private spawnBurst(
     x: number,
     y: number,
@@ -1760,16 +2073,18 @@ export class BattleEngine {
       const m = new THREE.Mesh(this.particleGeo, mat);
       m.position.set(x, y, z);
       const a = Math.random() * Math.PI * 2;
-      const s = speed * (0.4 + Math.random() * 0.8);
+      const s = speed * (0.4 + Math.random() * 0.85);
       this.fxGroup.add(m);
       this.particles.push({
         mesh: m,
-        vel: new THREE.Vector3(Math.cos(a) * s, 1.5 + Math.random() * s * 0.9, Math.sin(a) * s),
+        vel: new THREE.Vector3(Math.cos(a) * s, 1.8 + Math.random() * s * 0.9, Math.sin(a) * s),
         life,
         maxLife: life,
-        gravity: 9.8,
-        scaleStart: 0.7 + Math.random() * 0.6,
+        gravity: 11.2,
+        drag: 0.4,
+        scaleStart: 0.65 + Math.random() * 0.55,
         scaleEnd: 0.05,
+        fadeOpacity: false,
       });
     }
   }
@@ -1785,7 +2100,7 @@ export class BattleEngine {
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -1797,15 +2112,15 @@ export class BattleEngine {
   }
 
   private spawnLightningArc(from: THREE.Vector3, to: THREE.Vector3, colorHex: number): void {
-    const segs = 6;
+    const segs = 7;
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const p = new THREE.Vector3().lerpVectors(from, to, t);
       if (i > 0 && i < segs) {
-        p.x += (Math.random() - 0.5) * 0.65;
-        p.y += (Math.random() - 0.5) * 0.55;
-        p.z += (Math.random() - 0.5) * 0.65;
+        p.x += (Math.random() - 0.5) * 0.72;
+        p.y += (Math.random() - 0.5) * 0.6;
+        p.z += (Math.random() - 0.5) * 0.72;
       }
       pts.push(p);
     }
@@ -1813,39 +2128,65 @@ export class BattleEngine {
     const mat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
     const line = new THREE.Line(geo, mat);
     this.fxGroup.add(line);
-    this.beams.push({ object: line, life: 0.18, maxLife: 0.18 });
+    this.beams.push({ object: line, life: 0.2, maxLife: 0.2 });
   }
 
   private spawnHolyPillar(at: THREE.Vector3, colorHex: number): void {
     const pillar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.72, 14, 10, 1, true),
+      new THREE.CylinderGeometry(0.5, 0.85, 14, 10, 1, true),
       new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.78,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
     );
     pillar.position.set(at.x, at.y + 7, at.z);
     this.fxGroup.add(pillar);
-    this.beams.push({ object: pillar, life: 0.28, maxLife: 0.28 });
+    this.beams.push({ object: pillar, life: 0.3, maxLife: 0.3 });
   }
 
   private updateVfx(dt: number): void {
+    for (let i = this.fireballs.length - 1; i >= 0; i--) {
+      const fb = this.fireballs[i];
+      fb.life -= dt;
+      if (fb.life <= 0) {
+        this.fxGroup.remove(fb.mesh);
+        (fb.mesh.material as THREE.Material).dispose();
+        this.fireballs.splice(i, 1);
+        continue;
+      }
+      const ratio = 1 - fb.life / fb.maxLife;
+      const sc = THREE.MathUtils.lerp(fb.startScale, fb.endScale, Math.pow(ratio, 0.55));
+      fb.mesh.scale.setScalar(sc);
+      const mat = fb.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.copy(fb.startColor).lerp(fb.endColor, ratio);
+      mat.opacity = (1 - ratio) * 0.92;
+    }
+
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
       if (p.life <= 0) {
         this.fxGroup.remove(p.mesh);
+        if (p.fadeOpacity) (p.mesh.material as THREE.Material).dispose();
         this.particles.splice(i, 1);
         continue;
       }
       p.vel.y -= p.gravity * dt;
+      if (p.drag > 0) {
+        const damp = Math.exp(-p.drag * dt);
+        p.vel.x *= damp;
+        p.vel.z *= damp;
+      }
       p.mesh.position.addScaledVector(p.vel, dt);
       const ratio = 1 - p.life / p.maxLife;
       const sc = THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, ratio);
       p.mesh.scale.setScalar(sc);
+      if (p.fadeOpacity) {
+        (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - ratio) * 0.62;
+      }
     }
 
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
@@ -1858,8 +2199,8 @@ export class BattleEngine {
         continue;
       }
       const ratio = 1 - sw.life / sw.maxLife;
-      sw.mesh.scale.setScalar(THREE.MathUtils.lerp(0.2, sw.maxRadius, ratio));
-      (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - ratio) * 0.85;
+      sw.mesh.scale.setScalar(THREE.MathUtils.lerp(0.2, sw.maxRadius, Math.pow(ratio, 0.65)));
+      (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - ratio) * 0.88;
     }
 
     for (let i = this.beams.length - 1; i >= 0; i--) {
@@ -1875,7 +2216,21 @@ export class BattleEngine {
         opacity?: number;
       };
       if (mat && typeof mat.opacity === 'number') {
-        mat.opacity = (b.life / b.maxLife) * 0.85;
+        mat.opacity = (b.life / b.maxLife) * 0.88;
+      }
+    }
+
+    for (let i = this.groundDecals.length - 1; i >= 0; i--) {
+      const d = this.groundDecals[i];
+      d.life -= dt;
+      if (d.life <= 0) {
+        this.decalsGroup.remove(d.mesh);
+        (d.mesh.material as THREE.Material).dispose();
+        this.groundDecals.splice(i, 1);
+        continue;
+      }
+      if (d.life < 4.0) {
+        (d.mesh.material as THREE.MeshBasicMaterial).opacity = (d.life / 4.0) * d.baseOpacity;
       }
     }
   }
@@ -1908,15 +2263,14 @@ export class BattleEngine {
     this.lastTimestamp = now;
     this.elapsedTime += dt;
 
-    // Cinematic gentle orbit on Title Screen showcasing the Grand Citadel & Stone Maze
     if (this.phase === 'title') {
       const orbitA = this.elapsedTime * 0.14;
       this.camera.position.set(
-        8 + Math.cos(orbitA) * 32,
+        8 + Math.cos(orbitA) * 34,
         24 + Math.sin(orbitA * 0.6) * 3.5,
-        4 + Math.sin(orbitA) * 32
+        4 + Math.sin(orbitA) * 34
       );
-      this.controls.target.set(14, 3.2, 2);
+      this.controls.target.set(14, 3.5, 2);
       this.controls.update();
     } else {
       if (this.camTransition.active) {
@@ -1967,17 +2321,14 @@ export class BattleEngine {
       this.controls.update();
     }
 
-    // Subtle battle camera shake
     if (this.shakeIntensity > 0.005) {
       this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
       this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.6;
       this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 10, dt);
     }
 
-    // Animate environment (water, banners, flames, breach portal, castle damage fires)
     this.env.update(this.elapsedTime, this.lives / STARTING_LIVES);
 
-    // Subtle rotation on selection ring
     if (this.selectionRing.visible) {
       this.selectionRing.rotation.z = this.elapsedTime * 0.8;
     }
@@ -1985,7 +2336,6 @@ export class BattleEngine {
     this.updateSimulation(dt);
     this.updateVfx(dt);
 
-    // Throttled HUD pushes
     if (this.hudDirty && now - this.lastHudPushMs > 120) {
       this.pushHudState(false);
     }
@@ -2006,7 +2356,7 @@ export class BattleEngine {
     return {
       id: t.id,
       type: t.type,
-      plotId: t.plotId,
+      plotId: -1,
       tierA: t.tierA,
       tierB: t.tierB,
       targeting: t.targeting,
@@ -2055,8 +2405,10 @@ export class BattleEngine {
   private resetWorldEntities(): void {
     for (const t of this.towers) {
       this.towersGroup.remove(t.rig.root);
+      this.towersGroup.remove(t.foundationMesh);
       this.towersGroup.remove(t.hitProxy);
       this.disposeObject3D(t.rig.root);
+      t.foundationMesh.geometry.dispose();
       t.hitProxy.geometry.dispose();
       (t.hitProxy.material as THREE.Material).dispose();
     }
@@ -2082,6 +2434,11 @@ export class BattleEngine {
 
     for (const pt of this.particles) this.fxGroup.remove(pt.mesh);
     this.particles = [];
+    for (const fb of this.fireballs) {
+      this.fxGroup.remove(fb.mesh);
+      (fb.mesh.material as THREE.Material).dispose();
+    }
+    this.fireballs = [];
     for (const sw of this.shockwaves) this.fxGroup.remove(sw.mesh);
     this.shockwaves = [];
     for (const bm of this.beams) {
@@ -2089,12 +2446,15 @@ export class BattleEngine {
       this.disposeObject3D(bm.object);
     }
     this.beams = [];
+    for (const d of this.groundDecals) {
+      this.decalsGroup.remove(d.mesh);
+      (d.mesh.material as THREE.Material).dispose();
+    }
+    this.groundDecals = [];
     this.spawnQueue = [];
 
-    this.env.plotMeshes.forEach((v) => {
-      v.ring.visible = true;
-    });
     this.rangeCircle.visible = false;
+    this.placementDisc.visible = false;
     this.selectionRing.visible = false;
     this.ghostGroup.visible = false;
   }
@@ -2102,10 +2462,17 @@ export class BattleEngine {
   private disposeObject3D(obj: THREE.Object3D): void {
     obj.traverse((child) => {
       const m = child as THREE.Mesh;
-      if (m.geometry && m.geometry !== this.particleGeo && m.geometry !== this.shockwaveGeo) {
+      if (
+        m.geometry &&
+        m.geometry !== this.particleGeo &&
+        m.geometry !== this.smokeGeo &&
+        m.geometry !== this.fireballGeo &&
+        m.geometry !== this.decalGeo &&
+        m.geometry !== this.shockwaveGeo
+      ) {
         m.geometry.dispose();
       }
-      if (m.material) {
+      if (m.material && m.material !== this.foundationMat) {
         if (Array.isArray(m.material)) {
           m.material.forEach((mt) => mt.dispose());
         } else {
@@ -2151,7 +2518,11 @@ export class BattleEngine {
 
     this.resetWorldEntities();
     this.particleGeo.dispose();
+    this.smokeGeo.dispose();
+    this.fireballGeo.dispose();
+    this.decalGeo.dispose();
     this.shockwaveGeo.dispose();
+    this.foundationMat.dispose();
     this.textures.dispose();
     this.controls.dispose();
     this.audio.dispose();
